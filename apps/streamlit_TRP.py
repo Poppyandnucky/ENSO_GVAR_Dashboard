@@ -2420,9 +2420,9 @@ def plot_enso_peaks(panel_df, peak_df, selected_peak_labels=None):
         title="ENSO index with peaks labeled",
         xaxis_title="Quarter",
         yaxis_title="ENSO",
-        height=380,
-        margin=dict(l=30, r=20, t=60, b=40),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        height=430,
+        margin=dict(l=30, r=20, t=70, b=95),
+        legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="left", x=0),
     )
     return fig
 
@@ -3296,12 +3296,18 @@ with tab_event_study:
 
             fig_event.update_layout(
                 title=event_title,
-                height=720,
-                margin=dict(l=55, r=20, t=70, b=80),
-                legend=dict(orientation="h", yanchor="top", y=-0.08, xanchor="left", x=0),
+                height=780,
+                margin=dict(l=70, r=30, t=80, b=140),
+                legend=dict(orientation="h", yanchor="top", y=-0.16, xanchor="left", x=0),
             )
-            fig_event.update_xaxes(title_text="Quarters from ENSO peak")
-            fig_event.update_yaxes(title_text=y_title)
+            fig_event.update_xaxes(title_text="", row=1, col=1)
+            fig_event.update_xaxes(title_text="", row=1, col=2)
+            fig_event.update_xaxes(title_text="Quarters from ENSO peak", row=2, col=1)
+            fig_event.update_xaxes(title_text="Quarters from ENSO peak", row=2, col=2)
+            fig_event.update_yaxes(title_text=y_title, row=1, col=1)
+            fig_event.update_yaxes(title_text="", row=1, col=2)
+            fig_event.update_yaxes(title_text=y_title, row=2, col=1)
+            fig_event.update_yaxes(title_text="", row=2, col=2)
             render_plotly_chart(fig_event, width="stretch")
 
         render_event_mode_plot("Observed Responses")
