@@ -11,7 +11,7 @@ At present:
 - The **Streamlit app** is the primary entry point (`streamlit run apps/streamlit_TRP.py`)
 - The macro panel **`analysis/gvar_panel_streamlit (8 + EGY + PER).csv`** is a **fixed input** (not rebuilt in this repo)
 - VAR / TVP-VAR estimation for the main tabs runs in memory from that CSV
-- Structural-break views use precomputed pickle / LLM artifacts under `structural_break/` and `Dash_Input/`
+- The ENSO Peak Event Study uses `Dash_Input/enso_event_effects.csv` (written by `analysis/diagnose/export_enso_event_effects.py`); `structural_break/` now only holds the KF/EM engine imported by the forecast code (the Structural Break tab was removed Dec 13 2026)
 
 See `data/README.md` for input file expectations.
 

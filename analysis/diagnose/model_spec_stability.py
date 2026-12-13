@@ -48,8 +48,8 @@ Climate specifications (new -- pure data-prep, no kalman_core changes):
 
     Specs are declared in `SPEC_DEFS` as {driver: pattern} -- e.g.
     {"ENSO": "lag2", "OIL_YoY": "lag1"} -- and grouped into five families:
-    ENSO-only, HeatDry-only, Oil+ENSO (jointly lag-swept), Oil+HeatDry
-    (jointly lag-swept), and ENSO+HeatDry (jointly lag-swept, no oil).
+    ENSO-only, Heat-only, Oil+ENSO (jointly lag-swept), Oil+Heat
+    (jointly lag-swept), and ENSO+Heat (jointly lag-swept, no oil).
     `oil_enso_lag1` reproduces the dashboard's actual default spec
     (EXO=["ENSO","OIL_YoY"], both at their implicit lag 1).
 
@@ -214,8 +214,8 @@ def _pattern_columns(x: np.ndarray, driver: str, pattern: str) -> dict[str, np.n
 
 # Each spec is {driver: pattern}; the exogenous matrix only ever contains the
 # drivers named here (no other driver is silently added). Grouped into the
-# five requested families -- ENSO alone, HeatDry alone, Oil+ENSO jointly
-# lag-swept, Oil+HeatDry jointly lag-swept, ENSO+HeatDry jointly lag-swept
+# five requested families -- ENSO alone, Heat alone, Oil+ENSO jointly
+# lag-swept, Oil+Heat jointly lag-swept, ENSO+Heat jointly lag-swept
 # (no oil). `oil_enso_lag1` is the dashboard's actual production spec
 # (EXO=["ENSO","OIL_YoY"], both at their implicit lag 1).
 SPEC_DEFS: dict[str, dict[str, str]] = {
@@ -225,23 +225,23 @@ SPEC_DEFS: dict[str, dict[str, str]] = {
     "enso_lag1_2": {"ENSO": "lag1_2"},
     "enso_pos_neg": {"ENSO": "pos_neg"},
     "enso_threshold_0p5": {"ENSO": "threshold_0p5"},
-    # ---- HeatDry only (3 raw-column variants from yield_climate_total.csv) ----
-    "heatdry_lag1": {"HeatDry": "lag1"},
-    "heatdry_lag2": {"HeatDry": "lag2"},
-    "heatdry_lag1_2": {"HeatDry": "lag1_2"},
-    "heatdryF_lag1": {"HeatDryF": "lag1"},
-    "heatdryyoy_lag1": {"HeatDryYoY": "lag1"},
+    # ---- Heat / Dry only (panel columns since Dec 8 2026; replaced HeatDry / HeatDryF / HeatDryYoY) ----
+    "heat_lag1": {"Heat": "lag1"},
+    "heat_lag2": {"Heat": "lag2"},
+    "heat_lag1_2": {"Heat": "lag1_2"},
+    "dry_lag1": {"Dry": "lag1"},
+    "heat_dry_lag1": {"Heat": "lag1", "Dry": "lag1"},
     # ---- Oil price + ENSO, jointly lag-swept ----
     "oil_enso_lag1": {"OIL_YoY": "lag1", "ENSO": "lag1"},
     "oil_enso_lag2": {"OIL_YoY": "lag2", "ENSO": "lag2"},
     "oil_enso_lag1_2": {"OIL_YoY": "lag1_2", "ENSO": "lag1_2"},
-    # ---- Oil price + HeatDry, jointly lag-swept ----
-    "oil_heatdry_lag1": {"OIL_YoY": "lag1", "HeatDry": "lag1"},
-    "oil_heatdry_lag2": {"OIL_YoY": "lag2", "HeatDry": "lag2"},
-    "oil_heatdry_lag1_2": {"OIL_YoY": "lag1_2", "HeatDry": "lag1_2"},
-    # ---- ENSO + HeatDry, jointly lag-swept (no oil) ----
-    "enso_heatdry_lag1": {"ENSO": "lag1", "HeatDry": "lag1"},
-    "enso_heatdry_lag1_2": {"ENSO": "lag1_2", "HeatDry": "lag1_2"},
+    # ---- Oil price + Heat, jointly lag-swept ----
+    "oil_heat_lag1": {"OIL_YoY": "lag1", "Heat": "lag1"},
+    "oil_heat_lag2": {"OIL_YoY": "lag2", "Heat": "lag2"},
+    "oil_heat_lag1_2": {"OIL_YoY": "lag1_2", "Heat": "lag1_2"},
+    # ---- ENSO + Heat, jointly lag-swept (no oil) ----
+    "enso_heat_lag1": {"ENSO": "lag1", "Heat": "lag1"},
+    "enso_heat_lag1_2": {"ENSO": "lag1_2", "Heat": "lag1_2"},
 }
 
 # Which of each spec's drivers count as "climate" (zeroed in the no-climate

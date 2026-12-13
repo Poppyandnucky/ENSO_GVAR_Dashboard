@@ -309,9 +309,9 @@ def build_forecast_exo_df(
     rows = []
     for tq in target_quarters:
         zq = (tq.to_period("Q") - 1).to_timestamp()
-        enso_val = enso_actual.get(tq, np.nan)
+        enso_val = enso_actual.get(zq, np.nan)
         oil_val = oil_actual.get(tq, np.nan)
-        enso_source = "forecast" if tq in ENSO_FORECAST_OVERRIDE_QUARTERS else ("panel" if np.isfinite(enso_val) else "forecast")
+        enso_source = "forecast" if zq in ENSO_FORECAST_OVERRIDE_QUARTERS else ("panel" if np.isfinite(enso_val) else "forecast")
         if np.isfinite(oil_panel_actual.get(tq, np.nan)):
             oil_source = "panel"
         elif np.isfinite(oil_source_actual.get(tq, np.nan)):
@@ -322,7 +322,7 @@ def build_forecast_exo_df(
             {
                 "target_quarter": tq,
                 "exo_quarter": zq,
-                "ENSO": enso_val if enso_source == "panel" else enso_s.get(tq, np.nan),
+                "ENSO": enso_val if enso_source == "panel" else enso_s.get(zq, np.nan),
                 "OIL_YoY": oil_val,
                 "ENSO_source": enso_source,
                 "OIL_YoY_source": oil_source,
@@ -334,18 +334,46 @@ def build_forecast_exo_df(
 
 # -----------------------------------------------------------------------------
 # External-variable diagnostic specs. No generic commodity index is included.
-# HeatDry comes from analysis/yield_climate_total.csv via
-# analysis/build_yield_climate_merge.py (crop-weighted heat/dryness stress
-# index and its YoY change). No 10-year-mean fallback for now -- raw panel
-# values only (yield_climate_total.csv already extends through 2027Q4 for
-# all 12 core countries, so a missing quarter should be rare/real).
+# Heat / Dry (Dec 8 2026, replace the truncated HeatDry / HeatDryF columns):
+# crop-weighted signed temperature and -precipitation anomalies (ERA5 history +
+# NMME forecast through 2027Q4), written into the panel by
+# TRP_Core_Model/scripts/build_heat_moisture.py --update-panels. Dry = -Moisture,
+# so positive = adverse for every climate driver. HeatDryYoY (the original
+# combined HeatDry index) was removed from the panel too. No 10-year-mean fallback --
+# raw panel values only.
 # -----------------------------------------------------------------------------
-CLIMATE_TOGGLE_VARS = ["ENSO", "IOD", "HeatDry", "HeatDryF", "OIL_YoY"]
+CLIMATE_TOGGLE_VARS = ["ENSO", "IOD", "Heat", "Dry", "OIL_YoY", "ENSO_L2", "IOD_L2", "Heat_L2", "Dry_L2"]
+HEAT_DRIVERS = ("Heat", "Heat_L2", "HeatDry", "HeatDryF", "HeatDryYoY")   # y_hat_heat0 (first in EXO_use; HeatDry/HeatDryF = old panel)
+DRY_DRIVERS = ("Dry", "Dry_L2")                 # counterfactual y_hat_dry0
+ENSO_DRIVERS = ("ENSO", "ENSO_L2")              # counterfactual y_hat_enso0
+IOD_DRIVERS = ("IOD", "IOD_L2")                 # counterfactual y_hat_iod0
+LAG2_SUFFIX = "_L2"
+
+
+def lag_base(var: str) -> tuple[str, int]:
+    """'Heat_L2' -> ('Heat', 2); 'Heat' -> ('Heat', 1). Lag = quarters between driver and target."""
+    return (var[: -len(LAG2_SUFFIX)], 2) if var.endswith(LAG2_SUFFIX) else (var, 1)
+
+
+def add_lag2_columns(panel: pd.DataFrame, exo_vars, *, country_col: str = "country",
+                     time_col: str = "quarter") -> pd.DataFrame:
+    """Add '<X>_L2' columns (X of the previous quarter, per country) for the lag-2 drivers in exo_vars.
+    The KF uses z_{t-1}, so a column holding X_{t-1} at row t enters as X_{t-2}. In memory only."""
+    out = panel.copy()
+    for var in exo_vars:
+        base, lag = lag_base(var)
+        if lag == 1 or var in out.columns or base not in out.columns:
+            continue
+        q = pd.to_datetime(out[time_col]).dt.to_period("Q")
+        prev = out[[country_col]].assign(_q=q + 1, _v=pd.to_numeric(out[base], errors="coerce"))
+        key = out[[country_col]].assign(_q=q)
+        out[var] = key.merge(prev, on=[country_col, "_q"], how="left")["_v"].to_numpy()
+    return out
 
 
 def climate_variant_key(exo_vars_subset) -> str:
     order = {v: i for i, v in enumerate(CLIMATE_TOGGLE_VARS)}
-    return "+".join(sorted(exo_vars_subset, key=lambda v: order[v]))
+    return "+".join(sorted(exo_vars_subset, key=lambda v: order.get(v, 99)))
 
 
 def build_forecast_exo_df_multi(
@@ -357,7 +385,7 @@ def build_forecast_exo_df_multi(
 ) -> pd.DataFrame:
     """Generalized exogenous-forecast builder for the climate-variant toggle
     ENSO/IOD: prefer the real panel value, else the external forecast/source
-    value when available. HeatDry/OIL_YoY: raw panel/source value only -- no fallback.
+    value when available. Heat/Dry/OIL_YoY: raw panel/source value only -- no fallback.
     """
     enso_map = enso_map or FORECAST_ENSO_MEAN
     enso_s = {_period_ts(k): float(v) for k, v in enso_map.items()}
@@ -366,11 +394,14 @@ def build_forecast_exo_df_multi(
     iod_hist = _iod_history()
     iod_source_actual = dict(zip(iod_hist["quarter"], pd.to_numeric(iod_hist["IOD"], errors="coerce")))
 
-    all_cols = ["ENSO", "IOD", "HeatDry", "HeatDryF", "OIL_YoY"]
     try:
+        header = pd.read_csv(gp.PATH, nrows=0).columns
+        all_cols = [c for c in dict.fromkeys(["ENSO", "IOD", "Heat", "Dry", "OIL_YoY", *[lag_base(v)[0] for v in exo_vars]])
+                    if c in header]
         raw = pd.read_csv(gp.PATH, usecols=["country", "quarter"] + all_cols)
     except Exception as exc:
         print(f"[WARN] could not load panel exogenous history from {gp.PATH}: {exc}")
+        all_cols = ["ENSO", "IOD", "Heat", "Dry", "OIL_YoY"]
         raw = pd.DataFrame(columns=["country", "quarter"] + all_cols)
     raw["quarter"] = pd.to_datetime(raw["quarter"]).dt.to_period("Q").dt.to_timestamp()
     hist = (
@@ -392,25 +423,31 @@ def build_forecast_exo_df_multi(
 
     rows = []
     for tq in target_quarters:
-        row = {"target_quarter": tq, "exo_quarter": tq}
+        # Timing (fixed Dec 8 2026): the KF regressor for quarter t is z_{t-1} for every exogenous
+        # column, so target quarter tq takes each driver's value from tq-1; "<X>_L2" columns (lag-2
+        # drivers, panel column = X shifted one quarter, see add_lag2_columns) take X from tq-2.
+        # Before Dec 8 2026 only ENSO used tq-1 and IOD / HeatDry / OIL_YoY used tq itself.
+        row = {"target_quarter": tq, "exo_quarter": (tq.to_period("Q") - 1).to_timestamp()}
         for var in exo_vars:
-            if var == "ENSO":
-                actual = _actual("ENSO", tq)
-                source = "forecast" if tq in ENSO_FORECAST_OVERRIDE_QUARTERS else ("panel" if np.isfinite(actual) else "forecast")
-                row["ENSO"] = actual if source == "panel" else enso_s.get(tq, np.nan)
-                row["ENSO_source"] = source
-            elif var == "IOD":
-                actual = _actual("IOD", tq)
+            base, lag = lag_base(var)
+            src_q = (tq.to_period("Q") - lag).to_timestamp()
+            if base == "ENSO":
+                actual = _actual("ENSO", src_q)
+                source = "forecast" if src_q in ENSO_FORECAST_OVERRIDE_QUARTERS else ("panel" if np.isfinite(actual) else "forecast")
+                row[var] = actual if source == "panel" else enso_s.get(src_q, np.nan)
+                row[f"{var}_source"] = source
+            elif base == "IOD":
+                actual = _actual("IOD", src_q)
                 if np.isfinite(actual):
-                    row["IOD"] = actual
-                    row["IOD_source"] = "panel"
+                    row[var] = actual
+                    row[f"{var}_source"] = "panel"
                 else:
-                    row["IOD"] = iod_source_actual.get(tq, np.nan)
-                    row["IOD_source"] = "iod_csv" if np.isfinite(row["IOD"]) else "missing"
-            else:  # HeatDry / OIL_YoY -- raw panel/source data only, no fallback
-                actual = oil_actual.get(tq, np.nan) if var == "OIL_YoY" else _actual(var, tq)
+                    row[var] = iod_source_actual.get(src_q, np.nan)
+                    row[f"{var}_source"] = "iod_csv" if np.isfinite(row[var]) else "missing"
+            else:  # Heat / Dry / OIL_YoY -- raw panel/source data only, no fallback
+                actual = oil_actual.get(src_q, np.nan) if base == "OIL_YoY" else _actual(base, src_q)
                 row[var] = actual
-                source = "oil_csv" if var == "OIL_YoY" and np.isfinite(actual) else "panel"
+                source = "oil_csv" if base == "OIL_YoY" and np.isfinite(actual) else "panel"
                 row[f"{var}_source"] = source if np.isfinite(actual) else "missing"
         rows.append(row)
     return pd.DataFrame(rows).sort_values("target_quarter").reset_index(drop=True)
@@ -420,13 +457,16 @@ def build_forecast_exo_df_multi(
 CLIMATE_VARIANT_COMBOS: list[tuple[str, ...]] = [
     ("ENSO",),
     ("ENSO", "OIL_YoY"),
-    ("ENSO", "HeatDry"),
-    ("ENSO", "HeatDry", "OIL_YoY"),
-    ("OIL_YoY", "HeatDry"),
+    ("ENSO", "Heat"),
+    ("ENSO", "Heat", "OIL_YoY"),
+    ("OIL_YoY", "Heat"),
     ("IOD",),
     ("IOD", "OIL_YoY"),
-    ("IOD", "HeatDry"),
-    ("IOD", "HeatDry", "OIL_YoY"),
+    ("IOD", "Heat"),
+    ("IOD", "Heat", "OIL_YoY"),
+    ("Heat",),
+    ("Dry",),
+    ("Heat", "Dry"),
 ]
 
 
@@ -1084,10 +1124,14 @@ def forecast_country_from_em(
         z0[:, j] = (0.0 - mu_x[j]) / sd_x[j]
         return z0
 
-    z_fc_enso0 = _zero_driver_counterfactual("ENSO")
-    z_fc_iod0 = _zero_driver_counterfactual("IOD")
-    heat_var = next((v for v in ("HeatDry", "HeatDryF") if v in EXO_use), None)
+    enso_var = next((v for v in ENSO_DRIVERS if v in EXO_use), None)
+    iod_var = next((v for v in IOD_DRIVERS if v in EXO_use), None)
+    z_fc_enso0 = _zero_driver_counterfactual(enso_var) if enso_var else None
+    z_fc_iod0 = _zero_driver_counterfactual(iod_var) if iod_var else None
+    heat_var = next((v for v in HEAT_DRIVERS if v in EXO_use), None)
     z_fc_heat0 = _zero_driver_counterfactual(heat_var) if heat_var is not None else None
+    dry_var = next((v for v in DRY_DRIVERS if v in EXO_use), None)
+    z_fc_dry0 = _zero_driver_counterfactual(dry_var) if dry_var is not None else None
 
     def _forecast_method_pack(
         method: str,
@@ -1158,6 +1202,22 @@ def forecast_country_from_em(
                 eps=eps,
                 with_ci=False,
             )
+        y_dry0_m = None
+        if z_fc_dry0 is not None:
+            y_dry0_m, _, _ = _roll_kf_forecast(
+                theta0=theta_method,
+                P0=P,
+                Q=Q,
+                R=R,
+                y_buf0=y_buf0,
+                z_fc=z_fc_dry0,
+                mY=mY,
+                m=m,
+                lags=lags,
+                z_ci=z_ci,
+                eps=eps,
+                with_ci=False,
+            )
         return {
             "method": method,
             "theta_window": FORECAST_COEFF_METHOD_WINDOWS[method],
@@ -1168,6 +1228,8 @@ def forecast_country_from_em(
             "y_hat_iod0": y_iod0_m,
             "y_hat_heat0": y_heat0_m,
             "heat0_var": heat_var,
+            "y_hat_dry0": y_dry0_m,
+            "dry0_var": dry_var,
             "y_lower": y_lo_m,
             "y_upper": y_hi_m,
             "forecast_stability": stability,
@@ -1240,6 +1302,23 @@ def forecast_country_from_em(
             with_ci=False,
         )
 
+    y_hat_dry0 = None
+    if z_fc_dry0 is not None:
+        y_hat_dry0, _, _ = _roll_kf_forecast(
+            theta0=theta,
+            P0=P,
+            Q=Q,
+            R=R,
+            y_buf0=y_buf0,
+            z_fc=z_fc_dry0,
+            mY=mY,
+            m=m,
+            lags=lags,
+            z_ci=z_ci,
+            eps=eps,
+            with_ci=False,
+        )
+
     forecast_methods = {
         "last": {
             "method": "last",
@@ -1251,6 +1330,8 @@ def forecast_country_from_em(
             "y_hat_iod0": y_hat_iod0,
             "y_hat_heat0": y_hat_heat0,
             "heat0_var": heat_var,
+            "y_hat_dry0": y_hat_dry0,
+            "dry0_var": dry_var,
             "y_lower": y_lo,
             "y_upper": y_hi,
             "forecast_stability": forecast_stability,
@@ -1284,8 +1365,9 @@ def forecast_country_from_em(
             )
 
     fc_q = pd.to_datetime([_quarter_start(x) for x in exo_fc["target_quarter"].values])
-    if "ENSO_source" in exo_fc.columns:
-        scenario_mask = exo_fc["ENSO_source"].astype(str).eq("forecast").to_numpy()
+    enso_src_col = next((c for c in ("ENSO_source", "ENSO_L2_source") if c in exo_fc.columns), None)
+    if enso_src_col is not None:
+        scenario_mask = exo_fc[enso_src_col].astype(str).eq("forecast").to_numpy()
     else:
         scenario_mask = np.ones(len(fc_q), dtype=bool)
     period_type = np.where(scenario_mask, "Scenario forecast", "Gap fill / nowcast")
@@ -1324,6 +1406,8 @@ def forecast_country_from_em(
         "y_hat_iod0": y_hat_iod0,
         "y_hat_heat0": y_hat_heat0,
         "heat0_var": heat_var,
+        "y_hat_dry0": y_hat_dry0,
+        "dry0_var": dry_var,
         "y_lower": y_lo,
         "y_upper": y_hi,
         "forecast_methods": forecast_methods,
@@ -1349,6 +1433,11 @@ def forecast_country_from_em(
             "var": heat_var,
             "applies_to_source_other_than": "panel",
         } if heat_var is not None else None,
+        "dry0_baseline": {
+            "raw_value": 0.0,
+            "var": dry_var,
+            "applies_to_source_other_than": "panel",
+        } if dry_var is not None else None,
         "kf_insample": kf_insample,
         "varx_insample": varx_insample,
         "varx_y_hat": varx_y_hat,
@@ -1549,7 +1638,7 @@ def plot_forecast_paths(
         d = per.get(country)
         if not d:
             continue
-        if "ENSO" in d.get("EXO_use", []) and d.get("y_hat_enso0") is None and not warned_enso0:
+        if set(ENSO_DRIVERS) & set(d.get("EXO_use", [])) and d.get("y_hat_enso0") is None and not warned_enso0:
             print("[WARN] y_hat_enso0 missing in bundle; rerun forecast (not --plot-only) to draw red line")
             warned_enso0 = True
         endo = d["ENDO_use"]
@@ -1946,7 +2035,8 @@ def _apply_forecast_coeff_method(fc: dict, coeff_method: str) -> dict:
         method_pack = fc.get("forecast_methods", {}).get(coeff_method)
         if not isinstance(method_pack, dict):
             raise RuntimeError(f"Forecast method {coeff_method!r} is unavailable")
-        for key in ("y_hat", "y_hat_enso0", "y_hat_iod0", "y_hat_heat0", "heat0_var", "y_lower", "y_upper"):
+        for key in ("y_hat", "y_hat_enso0", "y_hat_iod0", "y_hat_heat0", "heat0_var", "y_hat_dry0", "dry0_var",
+                    "y_lower", "y_upper"):
             if key in method_pack:
                 out[key] = method_pack[key]
     out["selected_coeff_method"] = coeff_method
@@ -1979,6 +2069,10 @@ def run_approved_core_country_forecasts(
         spec = specs.get(country)
         if not spec:
             print(f"[SKIP] {country}: no approved spec in {source_dir}")
+            continue
+        if spec.get("estimator") == "discount":
+            print(f"[SKIP] {country}: approved spec uses the discount KF; rerun "
+                  "analysis/diagnose/approve_recommended_specs.py instead of the EM refit")
             continue
         exo_vars = list(spec.get("exo_vars") or spec.get("external_variables") or [])
         if not exo_vars:
@@ -2024,7 +2118,7 @@ def run_approved_core_country_forecasts(
 
         fc = _apply_forecast_coeff_method(fc, coeff_method)
         fc["scenario_name"] = "approved"
-        fc["enso_scenario"] = "approved" if "ENSO" in exo_vars else None
+        fc["enso_scenario"] = "approved" if set(ENSO_DRIVERS) & set(exo_vars) else None
         fc["climate_variant"] = climate_variant_key(exo_vars)
         fc["approved_country_spec"] = True
         fc["approved_settings"] = {

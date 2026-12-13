@@ -45,7 +45,7 @@ import GVAR_LLM_pickle as gp  # noqa: E402
 import analysis.diagnose.country_diag as cd  # noqa: E402
 
 NEW_PANEL = ROOT / "analysis" / "gvar_panel_streamlit (8 + EGY + PER).csv"
-OLD_PANEL = ROOT / "analysis" / "gvar_panel_streamlit_old (8 + EGY + PER).csv"
+OLD_PANEL = Path("/Users/poppy/Desktop/TRP_archive_20261213/files/TRP_Dashboard/analysis") / "gvar_panel_streamlit_old (8 + EGY + PER).csv"
 OUT_DIR = ROOT / "analysis" / "diagnose" / "output" / "old_new_panel"
 
 DASHBOARD_COUNTRIES = [
@@ -111,14 +111,16 @@ def _series_from_dict(values: dict[str, float]) -> pd.Series:
 
 
 def save_panel_diff_summary(new: pd.DataFrame, old: pd.DataFrame) -> Path:
-    merged = new[["country", "quarter", *MACRO_VARS, "ENSO", "OIL_YoY", "IOD", "HeatDry", "HeatDryF"]].merge(
-        old[["country", "quarter", *MACRO_VARS, "ENSO", "OIL_YoY", "IOD", "HeatDry", "HeatDryF"]],
+    clim = [c for c in ("ENSO", "OIL_YoY", "IOD", "Heat", "Dry", "HeatDry", "HeatDryF", "HeatDryYoY")
+            if c in new.columns and c in old.columns]
+    merged = new[["country", "quarter", *MACRO_VARS, *clim]].merge(
+        old[["country", "quarter", *MACRO_VARS, *clim]],
         on=["country", "quarter"],
         suffixes=("_new", "_old"),
         validate="one_to_one",
     )
     rows = []
-    for col in [*MACRO_VARS, "ENSO", "OIL_YoY", "IOD", "HeatDry", "HeatDryF"]:
+    for col in [*MACRO_VARS, *clim]:
         d = pd.to_numeric(merged[f"{col}_new"], errors="coerce") - pd.to_numeric(merged[f"{col}_old"], errors="coerce")
         changed = d.abs().fillna(0.0) > 1e-10
         row = {

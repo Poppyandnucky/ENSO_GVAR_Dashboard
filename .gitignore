@@ -18,3 +18,24 @@ analysis/gvar_panel_streamlit_country_specific_COL_*.csv
 # ERA5 grids: over 300 MB each, above GitHub's 100 MB limit (keep locally)
 analysis/Dash_Input/temp_era5.csv
 analysis/Dash_Input/precipitation_era5.csv
+
+# Local only: central bank source files and their conversion scripts (not read by the dashboard; keep the local copies)
+analysis/Central_bank_forecast/MEX_Central_Bank_Forecasts/
+analysis/Central_bank_forecast/cpi_residual_regression_plots/
+analysis/Central_bank_forecast/*.png
+analysis/Central_bank_forecast/*.xlsx
+!analysis/Central_bank_forecast/CPI_dashboard_data.xlsx
+!analysis/Central_bank_forecast/GDP_dashboard_data.xlsx
+analysis/Central_bank_forecast/build_COL_from_banrep_forecasts.py
+analysis/Central_bank_forecast/build_MEX_from_banxico_forecasts.py
+analysis/Central_bank_forecast/plot_col_forecast_vintages.py
+analysis/Dash_Output/EGY_four_indices.csv
+analysis/diagnose/output/**/*.xlsx
+analysis/diagnose/output/**/*.json
+/scripts/
+/data_source
+/CURRENT_KALMAN_IMPLEMENTATION.md
+/PYKALMAN_IMPLEMENTATION.md
+~$*
+.Rhistory
+node_modules/

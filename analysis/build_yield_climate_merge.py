@@ -1,9 +1,8 @@
 """Merge crop-climate and oil exogenous variables into the production panel.
 
-Replaces the earlier crop_weighted_climate.csv / weighted_heat / weighted_dryness
-approach (analysis/build_crop_weighted_climate.py, now removed): those columns
-are dropped here, and HeatDry / HeatDryYoY from analysis/validation/yield_climate_total.csv
-take their place as the two crop-climate exogenous drivers.
+Preserves directly constructed weighted_heat / weighted_dry columns when present.
+HeatDry / HeatDryYoY from analysis/validation/yield_climate_total.csv remain the
+production crop-climate exogenous drivers.
 
 analysis/validation/yield_climate_total.csv columns: Country (name), Year, Quarter (1-4),
 HeatDry, HeatDryYoY -- one row per country-quarter for the 12 study countries,
@@ -255,15 +254,16 @@ def update_enso_forecast_constants() -> None:
 
 def main() -> None:
     panel = pd.read_csv(PANEL_PATH, parse_dates=["quarter"])
-    # Drop old weighted_heat/weighted_dryness, plain HeatDry/HeatDryYoY from a
-    # prior run of this script (read+write the same file, so this must be
-    # idempotent), and any _x/_y suffixed leftovers from a previous run that
-    # predates this fix (pandas merge() silently suffixes on a name collision
-    # instead of erroring, which is what produced them).
+    # Drop the old weighted_dryness column, plain HeatDry/HeatDryYoY from a prior
+    # run of this script (read+write the same file, so this must be idempotent),
+    # and any _x/_y suffixed leftovers from a previous run that predates this
+    # fix (pandas merge() silently suffixes on a name collision instead of
+    # erroring, which is what produced them). Directly constructed
+    # weighted_heat / weighted_dry columns are preserved.
     panel = panel.drop(
         columns=[
-            "weighted_heat", "weighted_dryness",
-            "HeatDry", "HeatDryYoY",
+            "weighted_dryness",
+            "HeatDry", "HeatDryF", "HeatDryYoY",
             "HeatDry_x", "HeatDryYoY_x", "HeatDry_y", "HeatDryYoY_y",
             OIL_YOY_COL, f"{OIL_YOY_COL}_x", f"{OIL_YOY_COL}_y",
             IOD_COL, f"{IOD_COL}_x", f"{IOD_COL}_y",
@@ -281,7 +281,10 @@ def main() -> None:
             f"{yield_climate.loc[dupes].to_string(index=False)}"
         )
 
-    merged = panel.merge(yield_climate, on=["country", "quarter"], how="left", validate="many_to_one")
+    # Dec 8 2026: heat columns are Heat / Dry (TRP_Core_Model/scripts/build_heat_moisture.py
+    # --update-panels); HeatDry / HeatDryF / HeatDryYoY are no longer panel columns and this script
+    # no longer writes them (yield_climate_total.csv only still supplies the future skeleton rows above).
+    merged = panel.copy()
     roni_enso = load_quarterly_roni_enso()
     merged = merged.drop(columns=[ENSO_COL], errors="ignore").merge(
         roni_enso[["quarter", ENSO_COL]], on="quarter", how="left", validate="many_to_one"
@@ -293,13 +296,13 @@ def main() -> None:
     merged.to_csv(PANEL_PATH, index=False, date_format="%Y-%m-%d")
     update_enso_forecast_constants()
 
-    n_matched = merged["HeatDry"].notna().sum()
+    n_matched = merged["Heat"].notna().sum() if "Heat" in merged else 0
     n_enso = merged[ENSO_COL].notna().sum()
     n_oil = merged[OIL_YOY_COL].notna().sum()
     n_iod = merged[IOD_COL].notna().sum()
     print(f"[SAVE] {PANEL_PATH}")
-    print(f"HeatDry matched on {n_matched}/{len(merged)} panel rows")
-    print(merged.groupby("country")["HeatDry"].apply(lambda s: s.notna().sum()).loc[lambda s: s > 0])
+    print(f"Heat present on {n_matched}/{len(merged)} panel rows")
+    print(merged.groupby("country")["Heat"].apply(lambda s: s.notna().sum()).loc[lambda s: s > 0])
     print(f"{ENSO_COL} from quarterly RONI matched on {n_enso}/{len(merged)} panel rows")
     print(f"{OIL_YOY_COL} matched on {n_oil}/{len(merged)} panel rows")
     print(f"{IOD_COL} matched on {n_iod}/{len(merged)} panel rows")

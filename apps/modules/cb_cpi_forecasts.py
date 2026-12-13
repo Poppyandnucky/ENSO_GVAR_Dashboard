@@ -217,12 +217,14 @@ def build_cb_forecast_figure(
 
     _report_marker(fig, selected_period, f"Report {selected_report}")
     fig.update_layout(
-        title=f"{country}: Central bank {config.name} forecast vintage {selected_report}",
+        # title at the top edge; the top margin leaves room for a legend of two rows below it
+        title=dict(text=f"{country}: Central bank {config.name} forecast vintage {selected_report}",
+                   yref="container", y=0.98, yanchor="top"),
         xaxis_title="Calendar quarter",
         yaxis_title=f"{config.name} YoY (%)",
         hovermode="x unified",
-        height=610,
-        margin=dict(l=35, r=20, t=75, b=45),
+        height=665,
+        margin=dict(l=35, r=20, t=130, b=45),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
     )
     fig.update_xaxes(range=[start.start_time, end.end_time], dtick="M12", tickformat="%Y")

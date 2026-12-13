@@ -40,9 +40,8 @@ from apps.modules.teleconnection import render_teleconnection
 import warnings
 warnings.simplefilter("default", Warning)
 
-PIPELINE_PICKLE_CANDIDATES = [
-    _ROOT / "Dash_Input" / "gvar_pipeline_results.pkl",
-]
+# Written by analysis/diagnose/export_enso_event_effects.py
+ENSO_EVENT_EFFECTS_PATH = _ROOT / "Dash_Input" / "enso_event_effects.csv"
 FORECAST_PICKLE_CANDIDATES = [
     _ROOT / "Dash_Input" / "gvar_forecast_results.pkl",
 ]
@@ -500,47 +499,17 @@ def build_climate_probability_rows(_panel_path, enso_forecast, heat_moist_pct):
     return pd.DataFrame(rows)
 
 
-@st.cache_data
-def load_pipeline_break_scores():
-    for p in PIPELINE_PICKLE_CANDIDATES:
-        if not p.exists():
-            continue
-        try:
-            with open(p, "rb") as f:
-                bundle = pickle.load(f)
-            llm_pack = bundle.get("llm_integration", {}) if isinstance(bundle, dict) else {}
-            offline_plot = bundle.get("offline_plot_data", {}) if isinstance(bundle, dict) else {}
-            base_pack = offline_plot.get("base", {}) if isinstance(offline_plot, dict) else {}
-            refit_pack = offline_plot.get("refit", {}) if isinstance(offline_plot, dict) else {}
-            per_country = base_pack.get("per_country", {}) if isinstance(base_pack, dict) else {}
-            refit_per_country = refit_pack.get("per_country", {}) if isinstance(refit_pack, dict) else {}
-            break_df = llm_pack.get("break_score_df")
-            comp_df = llm_pack.get("composite_break_df")
-            score_year_df = llm_pack.get("score_year_df")
-            llm_df = llm_pack.get("llm_df")
-            config = bundle.get("config", {}) if isinstance(bundle, dict) else {}
-            return {
-                "path": str(p),
-                "break_score_df": break_df if isinstance(break_df, pd.DataFrame) else pd.DataFrame(),
-                "composite_break_df": comp_df if isinstance(comp_df, pd.DataFrame) else pd.DataFrame(),
-                "score_year_df": score_year_df if isinstance(score_year_df, pd.DataFrame) else pd.DataFrame(),
-                "llm_df": llm_df if isinstance(llm_df, pd.DataFrame) else pd.DataFrame(),
-                "offline_per_country": per_country if isinstance(per_country, dict) else {},
-                "offline_refit_per_country": refit_per_country if isinstance(refit_per_country, dict) else {},
-                "config": config if isinstance(config, dict) else {},
-            }
-        except Exception:
-            continue
-    return {
-        "path": None,
-        "break_score_df": pd.DataFrame(),
-        "composite_break_df": pd.DataFrame(),
-        "score_year_df": pd.DataFrame(),
-        "llm_df": pd.DataFrame(),
-        "offline_per_country": {},
-        "offline_refit_per_country": {},
-        "config": {},
-    }
+@st.cache_data(show_spinner=False)
+def _read_enso_event_effects(path, mtime_ns):
+    return pd.read_csv(path, parse_dates=["quarter"])
+
+
+def load_enso_event_effects():
+    """Direct ENSO effect by country, quarter and variable (percentage points)."""
+    path = ENSO_EVENT_EFFECTS_PATH
+    if not path.exists():
+        return pd.DataFrame(columns=["country", "quarter", "variable", "effect_pp"])
+    return _read_enso_event_effects(str(path), path.stat().st_mtime_ns)
 
 
 def forecast_pickle_state():
@@ -1603,24 +1572,6 @@ def render_synchronized_impact_maps(map_figures):
     return True
 
 
-def build_enso_coeff_df_from_offline(country_pack):
-    if not isinstance(country_pack, dict):
-        return pd.DataFrame()
-    coeff_quarters = pd.to_datetime(country_pack.get("coeff_quarters", []), errors="coerce")
-    enso_coeff_series = country_pack.get("enso_coeff_series", [])
-    if len(coeff_quarters) == 0 or not enso_coeff_series:
-        return pd.DataFrame()
-
-    out = pd.DataFrame({"quarter": coeff_quarters})
-    for s in enso_coeff_series:
-        vals = np.asarray(s.get("values", []), dtype=float)
-        if len(vals) == len(coeff_quarters):
-            out[s.get("label", "enso")] = vals
-    if out.shape[1] <= 1:
-        return pd.DataFrame()
-    return out
-
-
 def format_quarter_label(q):
     period = pd.Period(q, freq="Q") if not isinstance(q, pd.Period) else q
     return f"Q{period.quarter} {period.year}"
@@ -1628,13 +1579,11 @@ def format_quarter_label(q):
 
 def build_enso_peak_event_study(
     panel_df,
-    forecast_bundle,
-    pipeline_pack,
+    enso_effects,
     country,
     value_mode,
     selected_peak_labels=None,
     reference_relative_quarter=-2,
-    country_bundles=None,
 ):
     enso = (
         panel_df[["quarter", "ENSO"]]
@@ -1661,31 +1610,9 @@ def build_enso_peak_event_study(
     vars_use = [v for v in MACRO_IMPACT_VARS if v in df.columns]
 
     if value_mode == "Estimated ENSO Effects":
-        scenarios = _forecast_scenarios_for_country(forecast_bundle, country_bundles, country)
-        scenario_bundle = scenarios.get("mean") or next(iter(scenarios.values()), {})
-        country_pack = scenario_bundle.get("per_country", {}).get(country, {})
-        offline_country = pipeline_pack.get("offline_per_country", {}).get(country, {})
-        enso_coeff_df = build_enso_coeff_df_from_offline(offline_country)
-        if not country_pack or enso_coeff_df.empty or "ENSO" not in df.columns:
-            return pd.DataFrame(), peaks
-
-        enso_coeff_df = enso_coeff_df.rename(
-            columns={f"{v}<-ENSO": f"{v}_enso_beta" for v in MACRO_IMPACT_VARS}
-        )
-        df = df.merge(enso_coeff_df, on="quarter", how="inner")
-        vars_use = [v for v in vars_use if f"{v}_enso_beta" in df.columns]
-        if not vars_use:
-            return pd.DataFrame(), peaks
-
-        enso = pd.to_numeric(df["ENSO"], errors="coerce")
-        enso_z = (enso - enso.mean()) / (enso.std(ddof=0) + 1e-8)
-        y_sd = dict(zip(country_pack.get("ENDO_use", []), np.asarray(country_pack.get("y_sd", []), dtype=float)))
-        for v in vars_use:
-            df[v] = (
-                pd.to_numeric(df[f"{v}_enso_beta"], errors="coerce")
-                * enso_z
-                * float(y_sd.get(v, 1.0))
-            )
+        effects = enso_effects[enso_effects["country"].eq(country)]
+        df = effects.pivot(index="quarter", columns="variable", values="effect_pp").reset_index()
+        vars_use = [v for v in MACRO_IMPACT_VARS if v in df.columns]
 
     df = df.dropna(subset=["quarter"]).sort_values("quarter")
     if df.empty or not vars_use:
@@ -2553,16 +2480,13 @@ def render_event_study():
     )
     st.session_state.pop("event_mode", None)
 
-    event_forecast_pack = load_forecast_bundle(forecast_pickle_state())
-    event_pipeline_pack = load_pipeline_break_scores()
+    enso_effects = load_enso_event_effects()
     _, peak_df = build_enso_peak_event_study(
         panel,
-        event_forecast_pack["bundle"],
-        event_pipeline_pack,
+        enso_effects,
         event_country,
         "Observed Responses",
         reference_relative_quarter=reference_relative_quarter,
-        country_bundles=event_forecast_pack.get("country_bundles"),
     )
 
     peak_table = peak_df.copy()
@@ -2590,13 +2514,11 @@ def render_event_study():
         def render_event_mode_plot(event_mode):
             event_df, _ = build_enso_peak_event_study(
                 panel,
-                event_forecast_pack["bundle"],
-                event_pipeline_pack,
+                enso_effects,
                 event_country,
                 event_mode,
                 selected_peak_labels=selected_peaks,
                 reference_relative_quarter=reference_relative_quarter,
-                country_bundles=event_forecast_pack.get("country_bundles"),
             )
             if event_df.empty:
                 st.info(f"No event-study data available for {event_mode}.")
@@ -2656,8 +2578,9 @@ def render_event_study():
                 )
                 y_title = "Estimated ENSO effect"
                 st.caption(
-                    "Estimated effects represent the model-implied ENSO contribution from the selected "
-                    f"reference quarter (t={reference_relative_quarter}) onward."
+                    "Estimated effects are the model's direct effect of the previous quarter's ENSO, in "
+                    "percentage points, compared with an average ENSO quarter. They are shown after the "
+                    f"reference quarter (t={reference_relative_quarter})."
                 )
 
             fig_event.update_layout(
@@ -2681,102 +2604,7 @@ def render_event_study():
 
 
 with tab_event_study:
-    with st.container():          # the Analysis Scope stays visible only over the section it applies to
-        render_event_study()
-
-    st.divider()
-    st_header("Climate Vulnerability Analysis")
-    st.caption(
-        "Identifies climate-sensitive countries before examining their ENSO responses. "
-        "This section uses ENSO only (no heat/moisture -- those are analyzed separately). "
-        "The screening below is structural (no model); the validation reuses the existing "
-        "production TVP-GVAR EM/Kalman-filter coefficients (ENSO + OIL_YoY) for "
-        "candidate countries only. Not dependent on the country selected above."
-    )
-    _VULN_DIR = _ROOT / "analysis" / "vulnerability"
-    _screen_path = _VULN_DIR / "climate_vulnerability_screening.csv"
-    _valid_path = _VULN_DIR / "climate_vulnerability_validation.csv"
-
-    if not _screen_path.is_file() or not _valid_path.is_file():
-        st.warning(
-            "Vulnerability analysis outputs not found. Run "
-            "`python analysis/vulnerability/build_climate_vulnerability.py` first."
-        )
-    else:
-        screen_df = pd.read_csv(_screen_path)
-        valid_df = pd.read_csv(_valid_path)
-        screen_df["Country"] = screen_df["ISO3"].map(iso3_to_label)
-        valid_df["Country"] = valid_df["ISO3"].map(iso3_to_label)
-
-        st_subheader("Structural Vulnerability Screening")
-        st.caption(
-            "Candidates = (Agriculture %GDP above median OR ND-GAIN Sensitivity above median) "
-            "AND at least 40 quarters of macroeconomic observations. Screening only -- not a ranking."
-        )
-        med_agr = screen_df["agr_gdp_pct_median"].iloc[0]
-        med_sens = screen_df["ndgain_sensitivity_median"].iloc[0]
-        fig_screen = go.Figure()
-        non_cand = screen_df[~screen_df["is_candidate"]]
-        cand = screen_df[screen_df["is_candidate"]]
-        fig_screen.add_trace(
-            go.Scatter(
-                x=non_cand["agr_gdp_pct"], y=non_cand["ndgain_sensitivity"],
-                mode="markers", name="Other countries",
-                marker=dict(color="#B8B8B8", size=7),
-                text=non_cand["Country"], hovertemplate="%{text}<br>Agr %%GDP: %{x:.2f}<br>ND-GAIN: %{y:.3f}<extra></extra>",
-            )
-        )
-        fig_screen.add_trace(
-            go.Scatter(
-                x=cand["agr_gdp_pct"], y=cand["ndgain_sensitivity"],
-                mode="markers+text", name="Candidate countries",
-                marker=dict(color="#d62728", size=10),
-                text=cand["Country"], textposition="top center",
-                hovertemplate="%{text}<br>Agr %%GDP: %{x:.2f}<br>ND-GAIN: %{y:.3f}<extra></extra>",
-            )
-        )
-        fig_screen.add_vline(x=med_agr, line_dash="dash", line_color="gray")
-        fig_screen.add_hline(y=med_sens, line_dash="dash", line_color="gray")
-        fig_screen.update_layout(
-            xaxis_title="Agriculture, forestry & fishing (% of GDP), 2014-2024 avg",
-            yaxis_title="ND-GAIN Sensitivity Index, 2014-2024 avg",
-            height=560,
-        )
-        render_plotly_chart(fig_screen, width="stretch")
-        st.markdown(f"**Candidate countries ({len(cand)}):** {', '.join(sorted(cand['Country']))}")
-
-        st_subheader("Dashboard-Based Validation")
-        st.caption(
-            "Realized ENSO Influence = mean |beta_ENSO(t) x ENSO_z(t)| (standardized/z-scored "
-            "units, matching the model's own normalization). Coefficient Reliability = fraction "
-            "of quarters where |beta_ENSO/SE| exceeds 1.96, from the Kalman filter's own P_filt "
-            "uncertainty. Both are averaged across GDP/CPI/FX/EX and computed only for candidate "
-            "countries, reusing the existing EM/Kalman-filter fit (no new methodology)."
-        )
-        if valid_df.empty:
-            st.info("No candidate countries produced a valid EM fit.")
-        else:
-            fig_valid = go.Figure(
-                go.Scatter(
-                    x=valid_df["realized_enso_influence"], y=valid_df["coefficient_reliability"],
-                    mode="markers+text", marker=dict(color="#1f77b4", size=10),
-                    text=valid_df["Country"], textposition="top center",
-                    hovertemplate="%{text}<br>Influence: %{x:.4f}<br>Reliability: %{y:.3f}<extra></extra>",
-                )
-            )
-            fig_valid.add_vline(x=float(valid_df["realized_enso_influence"].median()), line_dash="dash", line_color="gray")
-            fig_valid.add_hline(y=float(valid_df["coefficient_reliability"].median()), line_dash="dash", line_color="gray")
-            fig_valid.update_layout(
-                xaxis_title="Realized ENSO Influence (standardized units)",
-                yaxis_title="Coefficient Reliability (fraction of quarters, |beta/SE| > 1.96)",
-                height=560,
-            )
-            render_plotly_chart(fig_valid, width="stretch")
-            st.table(
-                valid_df[["Country", "realized_enso_influence", "coefficient_reliability", "n_valid_quarters"]]
-                .style.hide(axis="index")
-                .format(precision=3, na_rep="—")
-            )
+    render_event_study()
 
 
 with tab_teleconnection:

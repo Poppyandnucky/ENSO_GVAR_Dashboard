@@ -72,9 +72,10 @@ def correction_figure(path: pd.DataFrame, realized: pd.Series, country: str, var
             hovertemplate=f"{name}: %{{y:.2f}}%<extra></extra>"))
     ticks = list(grid)[::2]
     fig.update_layout(
-        title=f"{country}: {variable} forecast of report {report}, before and after the correction",
-        yaxis_title=f"{variable} YoY (%)", hovermode="x unified", height=430,
-        margin=dict(l=35, r=20, t=90, b=40),
+        title=dict(text=f"{country}: {variable} forecast of report {report}, before and after the correction",
+                   yref="container", y=0.98, yanchor="top"),
+        yaxis_title=f"{variable} YoY (%)", hovermode="x unified", height=450,
+        margin=dict(l=35, r=20, t=110, b=40),
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0))
     fig.update_xaxes(tickvals=_dates(ticks), ticktext=ticks)
     fig.update_yaxes(zeroline=True, zerolinecolor="#CBD5E1")

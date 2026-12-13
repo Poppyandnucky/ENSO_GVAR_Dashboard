@@ -51,33 +51,39 @@ import gvar_kf_forecast as gkf  # noqa: E402
 # ============================================================================
 # CONFIG
 # ============================================================================
+COUNTRY = "COL"
+COUNTRY_SPECIFIC_EXPORT_SERIES = "goods_nominal"  # or "national_accounts_real"
+COUNTRY_SPECIFIC_WRITE_PANEL = True
 
-COUNTRY = "PHL"
-
+# data_vintage options:
+#   "new_panel": original current GVAR panel.
+#   "old_panel": original old GVAR panel.
+#   "country": COL-only Banco macro data merged with new_panel climate/exogenous columns.
+# Legacy aliases "new" and "old" are still accepted.
 BASELINE = {
-    "data_vintage": "old",
+    "data_vintage": "country",
+    "external_variables": ["ENSO"],
+    "drop_last_n": 1,
+    "append_new_n": 0,
+}
+
+INTERVENTION = {
+    "data_vintage": "new_panel",
     "external_variables": ["ENSO"],
     "drop_last_n": 0,
     "append_new_n": 0,
 }
 
-INTERVENTION = {
-    "data_vintage": "old",
-    "external_variables": ["HeatDry","OIL_YoY"],
-    "drop_last_n": 0,
-    "append_new_n": 1,
-}
+MAX_EM_ITER = 1
 
-MAX_EM_ITER = 10
-
-P0_SCALE = 0.01
+P0_SCALE = 0.1
 P0_FIXED = True
 
 Q0_SCALE = 0.1
-Q0_FIXED = False
+Q0_FIXED = True
 
 R0_SCALE = 2
-R0_FIXED = False
+R0_FIXED = True
 
 FLAG_PLOT_EM_ITER = True
 FLAG_PLOT_COEFF_PATH = True
@@ -94,10 +100,16 @@ FLAG_SAVE_PLOTS = True
 # CONSTANTS
 # ============================================================================
 
-OLD_PANEL = ROOT / "analysis" / "gvar_panel_streamlit_old (8 + EGY + PER).csv"
+OLD_PANEL = Path("/Users/poppy/Desktop/TRP_archive_20261213/files/TRP_Dashboard/analysis") / "gvar_panel_streamlit_old (8 + EGY + PER).csv"
 NEW_PANEL = ROOT / "analysis" / "gvar_panel_streamlit (8 + EGY + PER).csv"
 OUT_DIR = ROOT / "analysis" / "diagnose" / "output" / "baseline_intervention_kf_diag"
 PLOT_DIR = OUT_DIR / "plots"
+COUNTRY_SPECIFIC_PANEL_TEMPLATE = ROOT / "analysis" / "gvar_panel_streamlit_country_specific_{country}_{vintage}.csv"
+
+COL_GDP_WORKBOOK = OUT_DIR / "COL_GDP.xlsx"
+COL_CPI_WORKBOOK = OUT_DIR / "COL_CPI.xlsx"
+COL_FX_WORKBOOK = OUT_DIR / "COL_FX.xlsx"
+COL_EX_WORKBOOK = OUT_DIR / "COL_EX.xlsx"
 
 ENDO = ["GDP_YoY", "CPI_YoY", "FX_YoY", "EX_YoY"]
 LAGS = 1
@@ -105,6 +117,7 @@ WINDOW = 26
 RIDGE = 1e-9
 EPS = 1e-8
 FORECAST_VARS = ["GDP_YoY", "CPI_YoY"]
+PLOT_HISTORY_QUARTERS = 12
 
 
 @dataclass
@@ -133,13 +146,273 @@ class PreparedRun:
     rolling_quarters: pd.DatetimeIndex
 
 
+def _clean_label(value) -> str:
+    return " ".join(str(value).replace("\xa0", " ").split()) if value is not None else ""
+
+
+def _to_numeric_series(s: pd.Series) -> pd.Series:
+    return pd.to_numeric(s.replace(".", np.nan), errors="coerce")
+
+
+def _quarter_start(s: pd.Series) -> pd.Series:
+    return pd.to_datetime(s, errors="coerce").dt.to_period("Q").dt.to_timestamp()
+
+
+def _assert_workbook_exists(path: Path) -> None:
+    if not path.exists():
+        raise FileNotFoundError(f"Missing Colombia country-specific workbook: {path}")
+
+
+def _col_metadata_audit() -> pd.DataFrame:
+    rows = [
+        {
+            "variable": "GDP_YoY",
+            "workbook": COL_GDP_WORKBOOK.name,
+            "sheet": "Series de datos",
+            "source_series": "1. PIB reportado",
+            "english_translation": "Reported gross domestic product",
+            "original_frequency": "Quarterly",
+            "original_unit": "Billions of Colombian pesos, constant 2015 values",
+            "real_vs_nominal": "Real",
+            "seasonal_adjustment": "Seasonally adjusted",
+            "level_or_growth": "Level transformed to YoY percent",
+            "source_institution": "DANE via Banco de la República",
+            "base_year": "2015",
+            "recent_observations_preliminary": "",
+            "method_notes": "Metadata: Producto Interno Bruto (PIB), Base 2015, Constante - desestacionalizado, Trimestral.",
+            "panel_mapping": "GDP_YoY",
+            "conceptual_comparability": "Comparable to model GDP YoY as real seasonally adjusted GDP growth.",
+        },
+        {
+            "variable": "CPI_YoY",
+            "workbook": COL_CPI_WORKBOOK.name,
+            "sheet": "Series de datos",
+            "source_series": "Índice de precios al consumidor - Total nacional",
+            "english_translation": "Consumer price index, national total",
+            "original_frequency": "Monthly",
+            "original_unit": "Index",
+            "real_vs_nominal": "Price index",
+            "seasonal_adjustment": "Not marked seasonally adjusted",
+            "level_or_growth": "Monthly index averaged to quarter, transformed to YoY percent",
+            "source_institution": "DANE via Banco de la República",
+            "base_year": "",
+            "recent_observations_preliminary": "",
+            "method_notes": "Headline national CPI index.",
+            "panel_mapping": "CPI_YoY",
+            "conceptual_comparability": "Comparable to quarterly CPI YoY after quarter-average aggregation.",
+        },
+        {
+            "variable": "FX_YoY",
+            "workbook": COL_FX_WORKBOOK.name,
+            "sheet": "Series de datos",
+            "source_series": "Tasa de cambio - promedio mensual",
+            "english_translation": "Exchange rate, monthly average",
+            "original_frequency": "Monthly",
+            "original_unit": "COP per USD",
+            "real_vs_nominal": "Nominal",
+            "seasonal_adjustment": "Not seasonally adjusted",
+            "level_or_growth": "Monthly average level averaged to quarter, transformed to YoY percent",
+            "source_institution": "Banco de la República / Superintendencia Financiera de Colombia",
+            "base_year": "",
+            "recent_observations_preliminary": "",
+            "method_notes": "Uses average monthly COP/USD rather than end-of-month exchange rate.",
+            "panel_mapping": "FX_YoY",
+            "conceptual_comparability": "Comparable to model FX YoY if existing panel uses quarterly average nominal exchange rate.",
+        },
+        {
+            "variable": "EX_GOODS_YoY",
+            "workbook": COL_EX_WORKBOOK.name,
+            "sheet": "Series de datos",
+            "source_series": "1.2. Total exportaciones de bienes",
+            "english_translation": "Total exports of goods",
+            "original_frequency": "Monthly",
+            "original_unit": "Millions of USD",
+            "real_vs_nominal": "Nominal",
+            "seasonal_adjustment": "Not seasonally adjusted",
+            "level_or_growth": "Monthly flow summed to quarter, transformed to YoY percent",
+            "source_institution": "DANE / DIAN via Banco de la República",
+            "base_year": "",
+            "recent_observations_preliminary": "Last twelve periods are preliminary per workbook notes.",
+            "method_notes": "Goods exports are distinct from real national-accounts exports.",
+            "panel_mapping": "EX_YoY when COUNTRY_SPECIFIC_EXPORT_SERIES='goods_nominal'",
+            "conceptual_comparability": "Not identical to real national-accounts exports; useful as an alternative export concept.",
+        },
+        {
+            "variable": "EX_REAL_YoY",
+            "workbook": COL_GDP_WORKBOOK.name,
+            "sheet": "Series de datos",
+            "source_series": "1.04. Exportaciones",
+            "english_translation": "Exports, national accounts",
+            "original_frequency": "Quarterly",
+            "original_unit": "Billions of Colombian pesos, constant 2015 values",
+            "real_vs_nominal": "Real",
+            "seasonal_adjustment": "Seasonally adjusted",
+            "level_or_growth": "Level transformed to YoY percent",
+            "source_institution": "DANE via Banco de la República",
+            "base_year": "2015",
+            "recent_observations_preliminary": "",
+            "method_notes": "National-accounts real exports, distinct from nominal goods exports.",
+            "panel_mapping": "EX_YoY when COUNTRY_SPECIFIC_EXPORT_SERIES='national_accounts_real'",
+            "conceptual_comparability": "Closer to real macro export volume/value concept than nominal goods exports.",
+        },
+    ]
+    return pd.DataFrame(rows)
+
+
+def _read_col_gdp_export_levels() -> pd.DataFrame:
+    _assert_workbook_exists(COL_GDP_WORKBOOK)
+    raw = pd.read_excel(COL_GDP_WORKBOOK, sheet_name="Series de datos", header=None)
+    dates = pd.to_datetime(raw.iloc[1, 1:], dayfirst=True, errors="coerce")
+    out = pd.DataFrame({"quarter": dates.dt.to_period("Q").dt.to_timestamp()})
+    for label, col in [("1. PIB reportado", "GDP_level"), ("1.04. Exportaciones", "EX_REAL_level")]:
+        matches = raw.index[raw.iloc[:, 0].map(_clean_label).eq(label)]
+        if len(matches) != 1:
+            raise ValueError(f"{COL_GDP_WORKBOOK.name}: expected exactly one row for {label!r}, found {len(matches)}.")
+        out[col] = _to_numeric_series(raw.iloc[int(matches[0]), 1:]).to_numpy()
+    out = out.dropna(subset=["quarter"]).sort_values("quarter").drop_duplicates("quarter", keep="last")
+    out["GDP_YoY"] = out["GDP_level"].pct_change(4) * 100.0
+    out["EX_REAL_YoY"] = out["EX_REAL_level"].pct_change(4) * 100.0
+    return out[["quarter", "GDP_YoY", "EX_REAL_YoY", "GDP_level", "EX_REAL_level"]]
+
+
+def _read_col_monthly_series(path: Path, value_col: str, output_col: str, quarterly_agg: str) -> pd.DataFrame:
+    _assert_workbook_exists(path)
+    raw = pd.read_excel(path, sheet_name="Series de datos", header=None)
+    header = [_clean_label(v) for v in raw.iloc[2].tolist()]
+    if value_col not in header:
+        raise ValueError(f"{path.name}: source series {value_col!r} not found. Available series: {header}")
+    date_col = 0
+    data_col = header.index(value_col)
+    df = pd.DataFrame(
+        {
+            "date": pd.to_datetime(raw.iloc[3:, date_col], errors="coerce", format="mixed"),
+            output_col.replace("_YoY", "_level"): _to_numeric_series(raw.iloc[3:, data_col]),
+        }
+    ).dropna(subset=["date"])
+    level_col = output_col.replace("_YoY", "_level")
+    df = df.dropna(subset=[level_col]).copy()
+    df["quarter"] = _quarter_start(df["date"])
+    if quarterly_agg == "mean":
+        q = df.groupby("quarter", as_index=False)[level_col].mean()
+    elif quarterly_agg == "sum":
+        q = df.groupby("quarter", as_index=False)[level_col].sum()
+    else:
+        raise ValueError(f"Unknown quarterly_agg={quarterly_agg!r}")
+    q = q.sort_values("quarter").drop_duplicates("quarter", keep="last")
+    q[output_col] = q[level_col].pct_change(4) * 100.0
+    return q[["quarter", output_col, level_col]]
+
+
+def _build_colombia_country_specific_macro() -> tuple[pd.DataFrame, pd.DataFrame]:
+    if COUNTRY_SPECIFIC_EXPORT_SERIES not in {"goods_nominal", "national_accounts_real"}:
+        raise ValueError(
+            "COUNTRY_SPECIFIC_EXPORT_SERIES must be 'goods_nominal' or 'national_accounts_real'."
+        )
+    gdp = _read_col_gdp_export_levels()
+    cpi = _read_col_monthly_series(
+        COL_CPI_WORKBOOK,
+        "Índice de precios al consumidor - Total nacional",
+        "CPI_YoY",
+        "mean",
+    )
+    fx = _read_col_monthly_series(
+        COL_FX_WORKBOOK,
+        "Tasa de cambio - promedio mensual",
+        "FX_YoY",
+        "mean",
+    )
+    ex_goods = _read_col_monthly_series(
+        COL_EX_WORKBOOK,
+        "1.2. Total exportaciones de bienes",
+        "EX_GOODS_YoY",
+        "sum",
+    )
+    macro = gdp.merge(cpi, on="quarter", how="outer")
+    macro = macro.merge(fx, on="quarter", how="outer")
+    macro = macro.merge(ex_goods, on="quarter", how="outer")
+    macro = macro.sort_values("quarter").reset_index(drop=True)
+    if COUNTRY_SPECIFIC_EXPORT_SERIES == "goods_nominal":
+        macro["EX_YoY"] = macro["EX_GOODS_YoY"]
+    else:
+        macro["EX_YoY"] = macro["EX_REAL_YoY"]
+    audit = _col_metadata_audit()
+    audit["selected_for_EX_YoY"] = audit["variable"].eq(
+        "EX_GOODS_YoY" if COUNTRY_SPECIFIC_EXPORT_SERIES == "goods_nominal" else "EX_REAL_YoY"
+    )
+    for col in ["GDP_YoY", "CPI_YoY", "FX_YoY", "EX_YoY", "EX_GOODS_YoY", "EX_REAL_YoY"]:
+        non = macro.dropna(subset=[col])
+        audit.loc[audit["variable"].eq(col), "first_nonnull_quarter"] = (
+            non["quarter"].min().to_period("Q").strftime("%YQ%q") if not non.empty else ""
+        )
+        audit.loc[audit["variable"].eq(col), "last_nonnull_quarter"] = (
+            non["quarter"].max().to_period("Q").strftime("%YQ%q") if not non.empty else ""
+        )
+        audit.loc[audit["variable"].eq(col), "nonnull_quarters"] = len(non)
+    return macro, audit
+
+
+def _apply_colombia_country_specific_macro(panel: pd.DataFrame, vintage: str) -> pd.DataFrame:
+    macro, audit = _build_colombia_country_specific_macro()
+    compare_cols = ["GDP_YoY", "CPI_YoY", "FX_YoY", "EX_YoY"]
+    panel = panel.copy()
+    panel["quarter"] = pd.to_datetime(panel["quarter"]).dt.to_period("Q").dt.to_timestamp()
+    col_mask = panel["country"].eq("COL")
+    merged = panel.loc[col_mask, ["country", "quarter"] + compare_cols].merge(
+        macro[["quarter"] + compare_cols + ["EX_GOODS_YoY", "EX_REAL_YoY"]],
+        on="quarter",
+        how="left",
+        suffixes=("_gvar_panel", "_country_specific"),
+    )
+    for col in compare_cols:
+        panel.loc[col_mask, col] = merged[f"{col}_country_specific"].to_numpy()
+    for extra_col in ["EX_GOODS_YoY", "EX_REAL_YoY"]:
+        if extra_col not in panel.columns:
+            panel[extra_col] = np.nan
+        panel.loc[col_mask, extra_col] = merged[extra_col].to_numpy()
+
+    if OUT_DIR.exists():
+        audit.to_csv(OUT_DIR / "colombia_country_specific_metadata_audit.csv", index=False)
+        macro.to_csv(OUT_DIR / "colombia_country_specific_macro_quarterly.csv", index=False)
+    if COUNTRY_SPECIFIC_WRITE_PANEL:
+        path = Path(str(COUNTRY_SPECIFIC_PANEL_TEMPLATE).format(country="COL", vintage=vintage))
+        panel.to_csv(path, index=False)
+        print(f"[SAVE] country-specific {vintage} panel: {path}")
+    return panel
+
+
+def _canonical_data_vintage(vintage: str) -> str:
+    aliases = {
+        "new": "new_panel",
+        "old": "old_panel",
+        "new_panel": "new_panel",
+        "old_panel": "old_panel",
+        "country": "country",
+    }
+    try:
+        return aliases[vintage]
+    except KeyError as exc:
+        raise ValueError(
+            f"Unknown data_vintage={vintage!r}; expected new_panel, old_panel, or country."
+        ) from exc
+
+
+def _uses_country_specific_data() -> bool:
+    return any(
+        _canonical_data_vintage(cfg["data_vintage"]) == "country"
+        for cfg in (BASELINE, INTERVENTION)
+    )
+
+
 def _load_panel(vintage: str) -> pd.DataFrame:
-    paths = {"old": OLD_PANEL, "new": NEW_PANEL}
-    if vintage not in paths:
-        raise ValueError(f"Unknown data_vintage={vintage!r}; expected old or new.")
-    df = pd.read_csv(paths[vintage], parse_dates=["quarter"])
+    key = _canonical_data_vintage(vintage)
+    paths = {"old_panel": OLD_PANEL, "new_panel": NEW_PANEL, "country": NEW_PANEL}
+    df = pd.read_csv(paths[key], parse_dates=["quarter"])
     df["quarter"] = pd.to_datetime(df["quarter"]).dt.to_period("Q").dt.to_timestamp()
-    df["_data_vintage"] = vintage
+    if key == "country":
+        if COUNTRY != "COL":
+            raise ValueError("data_vintage='country' is currently supported only for COUNTRY='COL'.")
+        df = _apply_colombia_country_specific_macro(df, key)
+    df["_data_vintage"] = key
     return df
 
 
@@ -149,7 +422,7 @@ def _validate_columns(df: pd.DataFrame, columns: list[str], vintage: str) -> Non
         candidates = [
             c
             for c in df.columns
-            if c in {"HeatDry", "HeatDryYoY", "HeatDryF", "ENSO", "OIL_YoY", "IOD"}
+            if c in {"Heat", "Dry", "HeatDry", "HeatDryYoY", "HeatDryF", "ENSO", "OIL_YoY", "IOD"}
             or "ENSO" in c
             or "RONI" in c
             or "HeatDry" in c
@@ -169,7 +442,7 @@ def _complete_country_rows(df: pd.DataFrame, country: str, required: list[str]) 
 
 
 def _construct_sample(name: str, config: dict, panels: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    vintage = config["data_vintage"]
+    vintage = _canonical_data_vintage(config["data_vintage"])
     exo_use = list(config["external_variables"])
     required = ENDO + exo_use
     base = panels[vintage]
@@ -186,11 +459,11 @@ def _construct_sample(name: str, config: dict, panels: dict[str, pd.DataFrame]) 
 
     append_jobs: list[tuple[str, int]] = []
     if int(config.get("append_new_n", 0)) > 0:
-        append_jobs.append(("new", int(config["append_new_n"])))
+        append_jobs.append(("new_panel", int(config["append_new_n"])))
     if int(config.get("append_old_n", 0)) > 0:
-        append_jobs.append(("old", int(config["append_old_n"])))
+        append_jobs.append(("old_panel", int(config["append_old_n"])))
     if int(config.get("append_other_n", 0)) > 0:
-        other = "new" if vintage == "old" else "old"
+        other = "new_panel" if vintage == "old_panel" else "old_panel"
         append_jobs.append((other, int(config["append_other_n"])))
 
     if append_jobs:
@@ -559,6 +832,61 @@ def _plot_original_data(base: PreparedRun, intervention: PreparedRun) -> None:
     axes[0].legend()
     fig.tight_layout()
     _finish_plot(fig, "original_data_comparison.png")
+    _plot_country_specific_vs_panel_data()
+
+
+def _plot_country_specific_vs_panel_data() -> None:
+    if not _uses_country_specific_data() or COUNTRY != "COL":
+        return
+
+    def overlap_from_panel(path: Path) -> pd.DataFrame:
+        panel = pd.read_csv(path, parse_dates=["quarter"])
+        panel["quarter"] = pd.to_datetime(panel["quarter"]).dt.to_period("Q").dt.to_timestamp()
+        panel = panel[panel["country"].eq("COL")][["country", "quarter"] + ENDO].copy()
+        macro, _ = _build_colombia_country_specific_macro()
+        return panel.merge(
+            macro[["quarter"] + ENDO],
+            on="quarter",
+            how="left",
+            suffixes=("_gvar_panel", "_country_specific"),
+        ).sort_values("quarter")
+
+    paths = {
+        "old panel": OLD_PANEL,
+        "new panel": NEW_PANEL,
+    }
+    overlaps = {}
+    for label, panel_path in paths.items():
+        df = overlap_from_panel(panel_path)
+        overlaps[label] = df.sort_values("quarter")
+    if not overlaps:
+        return
+
+    fig, axes = plt.subplots(len(ENDO), 1, figsize=(12, 9), sharex=True)
+    axes = np.atleast_1d(axes)
+    for ax, col in zip(axes, ENDO):
+        for label, df in overlaps.items():
+            panel_col = f"{col}_gvar_panel"
+            if panel_col in df.columns:
+                ax.plot(df["quarter"], df[panel_col], label=label, lw=1.0, alpha=0.75)
+
+        # Country-specific macro values are the same for old/new vintages; use the
+        # first overlap frame only to avoid drawing duplicate Banco lines.
+        first_df = next(iter(overlaps.values()))
+        cs_col = f"{col}_country_specific"
+        if cs_col in first_df.columns:
+            ax.plot(
+                first_df["quarter"],
+                first_df[cs_col],
+                label="Banco country-specific",
+                lw=1.7,
+                color="black",
+            )
+        ax.set_title(f"COL {col}: country-specific data vs GVAR panel")
+        ax.grid(alpha=0.25)
+    axes[0].legend(fontsize=8)
+    fig.tight_layout()
+    _finish_plot(fig, "colombia_country_specific_vs_panel_data.png")
 
 
 def _plot_em_history(base_res: dict, int_res: dict) -> None:
@@ -702,7 +1030,7 @@ def _climate_counterfactual_drivers(exo_use: list[str]) -> list[str]:
     for col in exo_use:
         if col == "OIL_YoY":
             continue
-        if col in {"ENSO", "IOD", "HeatDry", "HeatDryF", "HeatDryYoY"} or "ENSO" in col or "RONI" in col or "HeatDry" in col:
+        if col in {"ENSO", "IOD", "Heat", "Dry", "HeatDry", "HeatDryF", "HeatDryYoY"} or "ENSO" in col or "RONI" in col or "HeatDry" in col:
             out.append(col)
     return out
 
@@ -795,39 +1123,147 @@ def _forecast_scenarios_from_result(prep: PreparedRun, res: dict) -> pd.DataFram
     return pd.DataFrame(rows)
 
 
-def _plot_climate_counterfactual(prep: PreparedRun, res: dict) -> None:
+def _historical_forecast_frame(prep: PreparedRun, res: dict) -> pd.DataFrame:
+    y_pred = np.asarray(res.get("Y_pred"), dtype=float)
+    if y_pred.ndim != 2 or y_pred.shape != prep.y.shape:
+        return pd.DataFrame()
+    y_pred_raw = y_pred * prep.y_sd + prep.y_mu
+    rows = []
+    start = max(0, len(prep.quarters) - int(PLOT_HISTORY_QUARTERS))
+    for t in range(start, len(prep.quarters)):
+        for j, var in enumerate(prep.endo_use):
+            rows.append(
+                {
+                    "quarter": prep.quarters[t],
+                    "variable": var,
+                    "actual": prep.y_raw[t, j],
+                    "one_step_forecast": y_pred_raw[t, j],
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _draw_climate_counterfactual_panel(
+    ax,
+    prep: PreparedRun,
+    fc: pd.DataFrame,
+    hist: pd.DataFrame,
+    var: str,
+    driver_label: str,
+) -> None:
+    d = fc[fc["variable"].eq(var)]
+    h = hist[hist["variable"].eq(var)] if not hist.empty else pd.DataFrame()
+    if not h.empty:
+        ax.plot(
+            h["quarter"],
+            h["actual"],
+            marker="o",
+            markersize=3,
+            linewidth=1.4,
+            color="black",
+            label="true observed value",
+        )
+        ax.plot(
+            h["quarter"],
+            h["one_step_forecast"],
+            linewidth=1.2,
+            linestyle=":",
+            color="0.45",
+            label="one-step forecast path",
+        )
+    for scenario, g in d.groupby("scenario"):
+        if scenario == "climate":
+            label = f"{prep.name} climate forecast path"
+            color = "C0"
+            ls = "-"
+            marker = "o"
+        else:
+            label = f"{prep.name} {driver_label}=0 forecast path"
+            color = "C3"
+            ls = "--"
+            marker = "x"
+        ax.plot(
+            g["quarter"],
+            g["forecast"],
+            marker=marker,
+            markersize=3,
+            linestyle=ls,
+            color=color,
+            label=label,
+        )
+        ax.fill_between(g["quarter"], g["lower"], g["upper"], color=color, alpha=0.10)
+    ax.axvline(
+        prep.quarters[-1],
+        color="0.35",
+        linestyle="-.",
+        linewidth=1.0,
+        label="last true quarter",
+    )
+    ax.set_title(f"{prep.name.title()} {var}: true value vs forecast paths")
+    ax.grid(alpha=0.25)
+    ax.legend(fontsize=8)
+
+
+def _climate_counterfactual_inputs(prep: PreparedRun, res: dict) -> tuple[pd.DataFrame, pd.DataFrame, str]:
     fc = _forecast_scenarios_from_result(prep, res)
     if fc.empty:
-        return
+        return pd.DataFrame(), pd.DataFrame(), ""
+    hist = _historical_forecast_frame(prep, res)
     drivers = sorted(set(fc["counterfactual_drivers"].dropna()))
     driver_label = drivers[0] if drivers else ""
     if not driver_label:
+        return pd.DataFrame(), pd.DataFrame(), ""
+    return fc, hist, driver_label
+
+
+def _plot_climate_counterfactual(prep: PreparedRun, res: dict) -> None:
+    fc, hist, driver_label = _climate_counterfactual_inputs(prep, res)
+    if fc.empty:
         return
 
     fig, axes = plt.subplots(len(FORECAST_VARS), 1, figsize=(10, 6), sharex=True)
     axes = np.atleast_1d(axes)
     for ax, var in zip(axes, FORECAST_VARS):
-        d = fc[fc["variable"].eq(var)]
-        for scenario, g in d.groupby("scenario"):
-            if scenario == "climate":
-                label = f"{prep.name} climate path"
-                color = "C0"
-                ls = "-"
-                marker = "o"
-            else:
-                label = f"{prep.name} {driver_label}=0"
-                color = "C3"
-                ls = "--"
-                marker = "x"
-            ax.plot(g["quarter"], g["forecast"], marker=marker, markersize=3, linestyle=ls, color=color, label=label)
-            ax.fill_between(g["quarter"], g["lower"], g["upper"], color=color, alpha=0.10)
-        ax.set_title(f"{prep.name.title()} {var}: climate scenario vs counterfactual")
-        ax.grid(alpha=0.25)
-        ax.legend()
+        _draw_climate_counterfactual_panel(ax, prep, fc, hist, var, driver_label)
     fig.tight_layout()
     _finish_plot(fig, f"{prep.name}_climate_vs_counterfactual_forecast.png")
 
     fc.to_csv(OUT_DIR / f"{prep.name}_climate_vs_counterfactual_forecast.csv", index=False)
+
+
+def _plot_climate_counterfactual_pair(
+    base: PreparedRun,
+    base_res: dict,
+    intervention: PreparedRun,
+    int_res: dict,
+) -> None:
+    runs = [
+        (base, *_climate_counterfactual_inputs(base, base_res)),
+        (intervention, *_climate_counterfactual_inputs(intervention, int_res)),
+    ]
+    if any(fc.empty for _, fc, _, _ in runs):
+        return
+    for prep, fc, _, _ in runs:
+        fc.to_csv(OUT_DIR / f"{prep.name}_climate_vs_counterfactual_forecast.csv", index=False)
+
+    fig, axes = plt.subplots(
+        len(runs),
+        len(FORECAST_VARS),
+        figsize=(15, 8),
+        sharex=True,
+    )
+    for row, (prep, fc, hist, driver_label) in enumerate(runs):
+        for col, var in enumerate(FORECAST_VARS):
+            _draw_climate_counterfactual_panel(
+                axes[row, col],
+                prep,
+                fc,
+                hist,
+                var,
+                driver_label,
+            )
+    fig.tight_layout()
+    _finish_plot(fig, "baseline_climate_vs_counterfactual_forecast.png")
 
 
 def _plot_forecasts(fc: pd.DataFrame) -> None:
@@ -921,12 +1357,22 @@ def _coeff_diff_by_iter(base: PreparedRun, base_res: dict, intervention: Prepare
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    panels = {"old": _load_panel("old"), "new": _load_panel("new")}
+    panels = {
+        "old_panel": _load_panel("old_panel"),
+        "new_panel": _load_panel("new_panel"),
+    }
+    if _uses_country_specific_data():
+        panels["country"] = _load_panel("country")
+    panels["old"] = panels["old_panel"]
+    panels["new"] = panels["new_panel"]
 
     print("Available external columns in old panel:")
-    print([c for c in panels["old"].columns if c not in {"country", "quarter"} and c not in ENDO])
+    print([c for c in panels["old_panel"].columns if c not in {"country", "quarter"} and c not in ENDO])
     print("Available external columns in new panel:")
-    print([c for c in panels["new"].columns if c not in {"country", "quarter"} and c not in ENDO])
+    print([c for c in panels["new_panel"].columns if c not in {"country", "quarter"} and c not in ENDO])
+    if "country" in panels:
+        print("Available external columns in country panel:")
+        print([c for c in panels["country"].columns if c not in {"country", "quarter"} and c not in ENDO])
 
     base = _prepare_run("baseline", BASELINE, panels)
     intervention = _prepare_run("intervention", INTERVENTION, panels)
@@ -970,8 +1416,7 @@ def main() -> None:
     if FLAG_PLOT_FORECAST_COMPARISON:
         _plot_forecasts(fc)
     if FLAG_PLOT_CLIMATE_COUNTERFACTUAL:
-        _plot_climate_counterfactual(base, base_res)
-        _plot_climate_counterfactual(intervention, int_res)
+        _plot_climate_counterfactual_pair(base, base_res, intervention, int_res)
 
     print("\nSummary")
     print(summary.to_string(index=False))

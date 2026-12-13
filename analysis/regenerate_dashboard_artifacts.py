@@ -10,9 +10,6 @@ Run from anywhere:
 Outputs refreshed:
   - analysis/gvar_panel_streamlit (8 + EGY + PER).csv exogenous merges
   - Dash_Input/gvar_pipeline_results.pkl
-  - structural_break/gvar_pipeline_results.pkl
-  - Dash_Input/GVAR_LLM_EM_plots.pdf and LLM summary files
-  - structural_break/map1998-2024/*.html
   - analysis/Dash_Input/gvar_forecast_results.pkl
   - Dash_Input/gvar_forecast_results.pkl
   - analysis/Dash_Output/forecast_enso_{mean,min,max}/...
@@ -47,16 +44,6 @@ def copy_file(src: Path, dst: Path) -> None:
     print(f"[copy] {src.relative_to(ROOT)} -> {dst.relative_to(ROOT)}")
 
 
-def copy_tree(src: Path, dst: Path) -> None:
-    if not src.is_dir():
-        raise FileNotFoundError(f"Expected artifact directory not found: {src}")
-    if dst.exists():
-        shutil.rmtree(dst)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dst)
-    print(f"[copy] {src.relative_to(ROOT)} -> {dst.relative_to(ROOT)}")
-
-
 def build_env() -> dict[str, str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(
@@ -74,7 +61,6 @@ def build_env() -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Regenerate TRP dashboard artifacts.")
     parser.add_argument("--skip-pipeline", action="store_true", help="Skip EM/pipeline pickle generation.")
-    parser.add_argument("--skip-visuals", action="store_true", help="Skip structural-break PDFs/maps.")
     parser.add_argument("--skip-forecast", action="store_true", help="Skip forecast pickle and scenario PNGs.")
     args = parser.parse_args()
 
@@ -96,26 +82,6 @@ def main() -> None:
             cwd=ROOT,
             env=env_pipeline,
         )
-        copy_file(
-            ROOT / "Dash_Input" / "gvar_pipeline_results.pkl",
-            ROOT / "structural_break" / "gvar_pipeline_results.pkl",
-        )
-
-    if not args.skip_visuals:
-        run_step(
-            "Generate structural-break visuals and maps",
-            [
-                str(PYTHON),
-                "structural_break/Dashboard_visualize_from_pickle.py",
-                "--pickle",
-                "Dash_Input/gvar_pipeline_results.pkl",
-            ],
-            cwd=ROOT,
-            env=env,
-        )
-        generated_maps = ROOT / "Dash_Input" / "gvar_llm_time_slice_maps"
-        if generated_maps.is_dir():
-            copy_tree(generated_maps, ROOT / "structural_break" / "map1998-2024")
 
     if not args.skip_forecast:
         run_step(

@@ -59,19 +59,19 @@ import matplotlib.pyplot as plt
 # Manual configuration
 # ============================================================================
 
-COUNTRY = "PHL"
+COUNTRY = "PER"
 CONFIG = {
     "data_vintage": "old",
-    "external_variables": ["HeatDry", "OIL_YoY"],
+    "external_variables": ["HeatDry","OIL_YoY"],
     "drop_last_n": 0,
-    "append_new_n": 1,  # rows appended before fitting, matching baseline/intervention semantics
+    "append_new_n": 0,  # rows appended before fitting, matching baseline/intervention semantics
 }
 COEFF_METHOD = "last"  # "last", "avg4", or "avg8"
 
-MAX_EM_ITER = 10
+MAX_EM_ITER = 8
 EM_DAMPING = 0.1
-P0_SCALE = 0.01
-P0_FIXED = True
+P0_SCALE = 0.1
+P0_FIXED = False
 Q0_SCALE = 0.1
 Q0_FIXED = False
 R0_SCALE = 2.0
@@ -161,7 +161,8 @@ def _apply_coeff_method(fc: dict, coeff_method: str) -> dict:
         method_pack = fc.get("forecast_methods", {}).get(coeff_method)
         if not isinstance(method_pack, dict):
             raise RuntimeError(f"Forecast method {coeff_method!r} is unavailable")
-        for key in ("y_hat", "y_hat_enso0", "y_hat_iod0", "y_hat_heat0", "heat0_var", "y_lower", "y_upper"):
+        for key in ("y_hat", "y_hat_enso0", "y_hat_iod0", "y_hat_heat0", "heat0_var", "y_hat_dry0", "dry0_var",
+                    "y_lower", "y_upper"):
             if key in method_pack:
                 out[key] = method_pack[key]
     out["selected_coeff_method"] = coeff_method
@@ -231,8 +232,10 @@ def plot_dashboard_like_forecast(prep: bid.PreparedRun, fc: dict, country: str =
     if fc.get("y_hat_iod0") is not None:
         cf_series.append(("No IOD", _raw_y(fc, fc["y_hat_iod0"])))
     if fc.get("y_hat_heat0") is not None:
-        heat_label = fc.get("heat0_var") or "HeatDry"
+        heat_label = fc.get("heat0_var") or "Heat"
         cf_series.append((f"No {heat_label}", _raw_y(fc, fc["y_hat_heat0"])))
+    if fc.get("y_hat_dry0") is not None:
+        cf_series.append((f"No {fc.get('dry0_var') or 'Dry'}", _raw_y(fc, fc["y_hat_dry0"])))
 
     fig, axes = plt.subplots(len(vars_use), 1, figsize=(12, 3.0 * len(vars_use)), sharex=False)
     axes = np.atleast_1d(axes)
