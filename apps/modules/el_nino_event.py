@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import html
 import json
 import pickle
@@ -14,23 +15,21 @@ import pydeck as pdk
 import streamlit as st
 import streamlit.components.v1 as components
 
+from apps.modules.controls import control_panel
 from apps.modules.plot_style import render_plotly_chart
 
 
-MONTH_ORDER = ["8", "9", "10", "11", "12", "1", "2", "3", "4"]
-MONTH_LABELS = {
-    "6": "2026-06",
-    "7": "2026-07",
-    "8": "2026-08",
-    "9": "2026-09",
-    "10": "2026-10",
-    "11": "2026-11",
-    "12": "2026-12",
-    "1": "2027-01",
-    "2": "2027-02",
-    "3": "2027-03",
-    "4": "2027-04",
-}
+def _forecast_months() -> tuple[list[str], dict[str, str]]:
+    """Forecast month columns and their YYYY-MM labels, written by
+    retrieve_climate_data/export_dashboard.py next to temp_NMME.csv / precipitation_NMME.csv."""
+    meta_path = (
+        Path(__file__).resolve().parents[2] / "models" / "output" / "Geo_Lat" / "nmme_forecast_months.json"
+    )
+    meta = json.loads(meta_path.read_text())
+    return list(meta["months"]), dict(meta["labels"])
+
+
+MONTH_ORDER, MONTH_LABELS = _forecast_months()
 
 PRODUCTS = {
     "Heat": {
@@ -71,6 +70,9 @@ PRODUCTS = {
 CLIMATE_PRODUCTS = ["Heat", "Moisture"]
 WEIGHT_PRODUCTS = ["H_Maize", "H_Rice", "H_Soya", "H_Wheat", "Population"]
 MONTHLY_ENSO_CANDIDATES = [
+    # monthly RONI (season centre month), observed + CPC forecast median;
+    # built by retrieve_climate_data/update_roni.py
+    "analysis/ENSO_climate_total.csv",
     "models/output/Geo_Lat/monthly_enso.csv",
     "models/output/monthly_enso.csv",
     "data/monthly_enso.csv",
@@ -79,9 +81,9 @@ MONTHLY_ENSO_CANDIDATES = [
 ]
 FORECAST_PICKLE_CANDIDATES = [
     "Dash_Input/gvar_forecast_results.pkl",
-    "analysis/Dash_Input/gvar_forecast_results.pkl",
 ]
 ENSO_VALUE_COLUMNS = [
+    "RONI",
     "NINO3+4",
     "Nino Anom 3.4 Index  using ersstv5 from CPC  missing value -99.99 https://psl.noaa.gov/data/timeseries/month/",
     "ENSO",
@@ -109,6 +111,10 @@ NEGATIVE_COLOR = np.array([33, 102, 172])
 NEUTRAL_COLOR = np.array([247, 247, 247])
 POSITIVE_COLOR = np.array([178, 24, 43])
 COLOR_ALPHA = 205
+ERA5_PRODUCTS = {
+    "Heat": "temp_era5.csv",
+    "Moisture": "precipitation_era5.csv",
+}
 
 
 def _file_mtime(path: Path) -> float:
@@ -149,8 +155,9 @@ def _load_geolat_product(path: str, path_mtime: float) -> pd.DataFrame:
     del path_mtime
     df = pd.read_csv(path)
     df.columns = [str(c).strip() for c in df.columns]
-    keep_cols = ["lat", "lon"] + [m for m in MONTH_ORDER if m in df.columns]
-    df = df[keep_cols].copy()
+    # Keep every month column: the cache is keyed on the file only, so filtering by
+    # MONTH_ORDER here would keep stale columns when the forecast months change.
+    df = df.copy()
     df["lat"] = pd.to_numeric(df["lat"], errors="coerce")
     df["lon"] = pd.to_numeric(df["lon"], errors="coerce")
     for month in [c for c in df.columns if c not in {"lat", "lon"}]:
@@ -241,13 +248,22 @@ def _load_monthly_enso(repo_root: str, source_state: tuple[tuple[str, float], ..
         value_col = next((c for c in ENSO_VALUE_COLUMNS if c in df.columns), None)
         if date_col is None or value_col is None:
             continue
-        out = df[[date_col, value_col]].copy()
+        keep = [date_col, value_col] + (["source"] if "source" in df.columns else [])
+        out = df[keep].copy()
         out["target_month"] = pd.to_datetime(out[date_col], errors="coerce").dt.to_period("M").dt.to_timestamp()
         out["enso"] = pd.to_numeric(out[value_col], errors="coerce")
         out = out.replace({"enso": {-9999.0: np.nan, -99.99: np.nan}})
         out = out.dropna(subset=["target_month", "enso"])
         if out.empty:
             continue
+        if "source" in out.columns:
+            # e.g. "RONI observed" / "RONI forecast median"
+            kind = out["source"].astype(str).str.startswith("forecast").map(
+                {True: "forecast median", False: "observed"}
+            )
+            out["enso_source"] = f"{value_col} " + kind
+            out = out.drop_duplicates("target_month", keep="last")[["target_month", "enso", "enso_source"]]
+            return out.sort_values("target_month")
         out = (
             out[["target_month", "enso"]]
             .groupby("target_month", as_index=False)["enso"]
@@ -311,6 +327,175 @@ def _event_enso_series(repo_root: Path) -> pd.DataFrame:
     if not forecast_fill.empty:
         out = pd.concat([out, forecast_fill], ignore_index=True)
     return out.sort_values("target_month")
+
+
+def _full_enso_series(repo_root: Path) -> pd.DataFrame:
+    monthly_sources = [repo_root / p for p in MONTHLY_ENSO_CANDIDATES]
+    forecast_sources = [repo_root / p for p in FORECAST_PICKLE_CANDIDATES]
+    monthly = _load_monthly_enso(str(repo_root), _source_mtime_state(monthly_sources))
+    forecast = _load_saved_forecast_enso(str(repo_root), _source_mtime_state(forecast_sources))
+    if monthly.empty:
+        return forecast
+    if forecast.empty:
+        return monthly
+    forecast = forecast[~forecast["target_month"].isin(monthly["target_month"])]
+    return pd.concat([monthly, forecast], ignore_index=True).sort_values("target_month")
+
+
+@st.cache_data(show_spinner=False)
+def _load_enso_peak_events(panel_path: str, panel_mtime: float) -> pd.DataFrame:
+    del panel_mtime
+    panel = pd.read_csv(panel_path, usecols=["quarter", "ENSO"])
+    enso = (
+        panel.dropna(subset=["quarter", "ENSO"])
+        .drop_duplicates("quarter")
+        .assign(
+            quarter=lambda frame: pd.to_datetime(frame["quarter"], errors="coerce"),
+            ENSO=lambda frame: pd.to_numeric(frame["ENSO"], errors="coerce"),
+        )
+        .dropna(subset=["quarter", "ENSO"])
+        .sort_values("quarter")
+    )
+    peaks = enso[
+        (enso["ENSO"] >= enso["ENSO"].shift(1))
+        & (enso["ENSO"] > enso["ENSO"].shift(-1))
+    ].nlargest(5, "ENSO").sort_values("quarter")
+    peaks["target_month"] = peaks["quarter"].dt.to_period("Q").dt.start_time
+    peaks["event_label"] = peaks["target_month"].dt.year.map(
+        lambda year: f"{year}–{str(year + 1)[-2:]}"
+    )
+    return peaks[["target_month", "event_label", "ENSO"]].reset_index(drop=True)
+
+
+@st.cache_data(show_spinner=False)
+def _era5_year_bounds(path: str, path_mtime: float) -> tuple[int, int]:
+    del path_mtime
+    source = Path(path)
+    with source.open("rb") as handle:
+        header = handle.readline()
+        first = handle.readline().decode("utf-8").strip()
+        handle.seek(0, 2)
+        position = handle.tell() - 2
+        while position > len(header):
+            handle.seek(position)
+            if handle.read(1) == b"\n":
+                break
+            position -= 1
+        handle.seek(position + 1)
+        last = handle.readline().decode("utf-8").strip()
+    return int(first.split(",")[2]), int(last.split(",")[2])
+
+
+@st.cache_data(show_spinner=False, max_entries=6)
+def _load_era5_month_stack(
+    path: str,
+    path_mtime: float,
+    month: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    del path_mtime
+    header = pd.read_csv(path, nrows=0)
+    month_column = next(
+        (column for column in header.columns if str(column).strip() == str(month)),
+        None,
+    )
+    if month_column is None:
+        raise ValueError(f"Month {month} was not found in {path}")
+    frame = pd.read_csv(path, usecols=["lat", "lon", "year", month_column])
+    frame = frame.rename(columns={month_column: "value"})
+    for column in ["lat", "lon", "year", "value"]:
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.dropna(subset=["lat", "lon", "year"])
+    years = frame["year"].drop_duplicates().astype(int).to_numpy()
+    counts = frame.groupby("year", sort=False).size().to_numpy()
+    if not len(years) or len(set(counts.tolist())) != 1:
+        raise ValueError(f"ERA5 grid is not rectangular by year: {path}")
+    cells = int(counts[0])
+    values = frame["value"].to_numpy(float).reshape(len(years), cells)
+    latitudes = frame["lat"].to_numpy(float)[:cells]
+    longitudes = frame["lon"].to_numpy(float)[:cells]
+    return years, latitudes, longitudes, values
+
+
+def _era5_month_points(
+    path: Path,
+    year: int,
+    month: int,
+    relative: bool,
+) -> pd.DataFrame:
+    years, latitudes, longitudes, values = _load_era5_month_stack(
+        str(path), _file_mtime(path), month
+    )
+    matches = np.flatnonzero(years == year)
+    if not len(matches):
+        return pd.DataFrame(columns=["lat", "lon", "join_lon", "plot_lon", "value"])
+    selected = values[matches[0]].copy()
+    if relative:
+        history = values[years < year]
+        if not len(history):
+            selected[:] = np.nan
+        else:
+            selected = selected - np.nanmean(history, axis=0)
+    points = pd.DataFrame({"lat": latitudes, "lon": longitudes, "value": selected})
+    points["join_lon"] = points["lon"] % 360
+    points["plot_lon"] = _display_lon(points["lon"])
+    return points.dropna(subset=["value"])
+
+
+def _era5_baseline_points(path: Path, year: int, month: int) -> pd.DataFrame:
+    years, latitudes, longitudes, values = _load_era5_month_stack(
+        str(path), _file_mtime(path), month
+    )
+    history = values[years < year]
+    if not len(history):
+        return pd.DataFrame(columns=["lat", "join_lon", "baseline"])
+    baseline = np.nanmean(history, axis=0)
+    return pd.DataFrame(
+        {
+            "lat": latitudes,
+            "join_lon": longitudes % 360,
+            "baseline": baseline,
+        }
+    )
+
+
+def _historical_climate_points(
+    era5_path: Path,
+    geolat_dir: Path,
+    product_id: str,
+    year: int,
+    month: int,
+    relative: bool,
+) -> pd.DataFrame:
+    _, era5_end = _era5_year_bounds(str(era5_path), _file_mtime(era5_path))
+    if year <= era5_end:
+        return _era5_month_points(era5_path, year, month, relative)
+
+    points = _load_product_points(geolat_dir, product_id, str(month))
+    if points.empty or not relative:
+        return points
+    baseline = _era5_baseline_points(era5_path, year, month)
+    points = points.merge(baseline, on=["lat", "join_lon"], how="left")
+    points["value"] = points["value"] - points["baseline"]
+    return points.drop(columns=["baseline"]).dropna(subset=["value"])
+
+
+@st.cache_data(show_spinner=False, max_entries=12)
+def _era5_color_limit(
+    path: str,
+    path_mtime: float,
+    month: int,
+    relative: bool,
+) -> float:
+    years, _, _, values = _load_era5_month_stack(path, path_mtime, month)
+    del years
+    if not relative:
+        return _symmetric_color_limit(pd.Series(values.reshape(-1)))
+    differences = []
+    for index in range(1, len(values)):
+        differences.append(values[index] - np.nanmean(values[:index], axis=0))
+    if not differences:
+        return 1.0
+    return _symmetric_color_limit(pd.Series(np.asarray(differences).reshape(-1)))
 
 
 @st.cache_data(show_spinner=False)
@@ -530,6 +715,225 @@ def _render_month_slider(
     return selected_month
 
 
+def _select_historical_event(year: int, month: int) -> None:
+    st.session_state["historical_climate_month"] = month
+    st.session_state["historical_climate_year"] = year
+
+
+def _historical_year_options(era5_path: Path, month: int) -> list[int]:
+    era5_start, era5_end = _era5_year_bounds(str(era5_path), _file_mtime(era5_path))
+    years = list(range(era5_start, era5_end + 1))
+    forecast_label = MONTH_LABELS.get(str(month)) if str(month) in MONTH_ORDER else None
+    if forecast_label:
+        forecast_year = pd.Timestamp(forecast_label).year
+        if forecast_year not in years:
+            years.append(forecast_year)
+    return sorted(years)
+
+
+def _build_historical_enso_chart(
+    enso: pd.DataFrame,
+    events: pd.DataFrame,
+    selected_date: pd.Timestamp,
+) -> go.Figure:
+    plot_data = enso[enso["target_month"] >= pd.Timestamp("1990-01-01")].copy()
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=plot_data["target_month"],
+            y=plot_data["enso"],
+            mode="lines",
+            name="ENSO",
+            line=dict(color="#1f77b4", width=2),
+            hovertemplate="Month: %{x|%Y-%m}<br>ENSO: %{y:.2f}<extra></extra>",
+        )
+    )
+    if not events.empty:
+        fig.add_trace(
+            go.Scatter(
+                x=events["target_month"],
+                y=events["ENSO"],
+                mode="markers+text",
+                name="Five ENSO events",
+                text=events["event_label"],
+                textposition="top center",
+                marker=dict(color="#d62728", size=10, line=dict(color="white", width=1)),
+                hovertemplate="Event: %{text}<br>Peak quarter ENSO: %{y:.2f}<extra></extra>",
+            )
+        )
+    selected_enso = plot_data.loc[plot_data["target_month"].eq(selected_date), "enso"]
+    if not selected_enso.empty:
+        fig.add_trace(
+            go.Scatter(
+                x=[selected_date],
+                y=[selected_enso.iloc[0]],
+                mode="markers",
+                name="Selected month",
+                marker=dict(color="#f59e0b", size=13, symbol="diamond"),
+                hovertemplate="Selected: %{x|%Y-%m}<br>ENSO: %{y:.2f}<extra></extra>",
+            )
+        )
+    fig.add_vline(x=selected_date, line_color="#f59e0b", line_width=2, line_dash="dash")
+    fig.add_hline(y=0, line_color="#9ca3af", line_width=1, line_dash="dot")
+    fig.update_layout(
+        title=f"ENSO sequence · selected month {selected_date:%Y-%m}",
+        height=310,
+        margin=dict(l=30, r=20, t=55, b=35),
+        xaxis=dict(title=None, rangeslider=dict(visible=False)),
+        yaxis=dict(title="ENSO"),
+        legend=dict(orientation="h", yanchor="top", y=-0.16, xanchor="left", x=0),
+        hovermode="x unified",
+    )
+    return fig
+
+
+@st.fragment
+def _render_historical_climate_section(
+    repo_root: Path,
+    geolat_dir: Path,
+    boundaries_global: dict,
+    dashboard_countries: list[str],
+    country_label_func: Callable[[str], str],
+) -> None:
+    dash_input = repo_root / "analysis" / "Dash_Input"
+    era5_paths = {
+        product_id: dash_input / filename
+        for product_id, filename in ERA5_PRODUCTS.items()
+    }
+    missing = [str(path) for path in era5_paths.values() if not path.is_file()]
+    if missing:
+        st.info("Historical ERA5 maps are unavailable because these files are missing: " + ", ".join(missing))
+        return
+
+    panel_path = repo_root / "analysis" / "gvar_panel_streamlit (8 + EGY + PER).csv"
+    events = _load_enso_peak_events(str(panel_path), _file_mtime(panel_path))
+    st.subheader("Historical Heat and Moisture Explorer")
+    st.caption(
+        "Choose any calendar month and move across years. Event buttons jump directly to the five "
+        "ENSO peak snapshots used in the ENSO Peak Event Study."
+    )
+
+    st.session_state.setdefault("historical_climate_month", 10)
+    selected_month_state = int(st.session_state["historical_climate_month"])
+    year_options = _historical_year_options(era5_paths["Heat"], selected_month_state)
+    default_year = 2026 if 2026 in year_options else year_options[-1]
+    if st.session_state.get("historical_climate_year") not in year_options:
+        st.session_state["historical_climate_year"] = default_year
+
+    controls = control_panel("historical_climate")
+    event_columns = controls.columns(len(events)) if len(events) else []
+    selected_now = (st.session_state.get("historical_climate_year"), st.session_state.get("historical_climate_month"))
+    for column, event in zip(event_columns, events.itertuples(index=False), strict=True):
+        with column:
+            st.button(
+                event.event_label,
+                key=f"historical_event_{event.target_month:%Y_%m}",
+                help=f"Jump to the ENSO event snapshot at {event.target_month:%Y-%m}",
+                on_click=_select_historical_event,
+                args=(event.target_month.year, event.target_month.month),
+                type="primary" if selected_now == (event.target_month.year, event.target_month.month) else "secondary",
+                width="stretch",
+            )
+
+    control_columns = controls.columns([1.0, 2.6, 1.55, 1.35])
+    with control_columns[0]:
+        selected_month = st.selectbox(
+            "Calendar month",
+            options=list(range(1, 13)),
+            format_func=lambda month: calendar.month_name[month],
+            key="historical_climate_month",
+        )
+    year_options = _historical_year_options(era5_paths["Heat"], selected_month)
+    if st.session_state.get("historical_climate_year") not in year_options:
+        st.session_state["historical_climate_year"] = year_options[-1]
+    with control_columns[1]:
+        selected_year = st.select_slider(
+            f"Year ({calendar.month_name[selected_month]})",
+            options=year_options,
+            key="historical_climate_year",
+        )
+    with control_columns[2]:
+        relative = st.checkbox(
+            "Relative to prior same-month average",
+            key="historical_climate_relative",
+            help=(
+                "Subtracts the grid-cell average for the same calendar month using only years "
+                "before the selected year."
+            ),
+        )
+    with control_columns[3]:
+        focus_iso3 = st.selectbox(
+            "Map focus",
+            ["", *dashboard_countries],
+            format_func=lambda iso3: "Global view" if not iso3 else country_label_func(iso3),
+            key="historical_climate_focus",
+        )
+
+    selected_date = pd.Timestamp(year=selected_year, month=selected_month, day=1)
+    enso = _full_enso_series(repo_root)
+    if not enso.empty:
+        render_plotly_chart(
+            _build_historical_enso_chart(enso, events, selected_date),
+            width="stretch",
+        )
+
+    focus_bounds = _country_bounds(boundaries_global, focus_iso3)
+    map_columns = st.columns(2)
+    source_label = "ERA5" if selected_year <= _era5_year_bounds(
+        str(era5_paths["Heat"]), _file_mtime(era5_paths["Heat"])
+    )[1] else "NMME"
+    mode_label = "relative change" if relative else "anomaly"
+    for column, product_id in zip(map_columns, CLIMATE_PRODUCTS, strict=True):
+        with column:
+            with st.spinner(f"Loading {product_id.lower()} map for {selected_date:%Y-%m}…"):
+                points = _historical_climate_points(
+                    era5_paths[product_id],
+                    geolat_dir,
+                    product_id,
+                    selected_year,
+                    selected_month,
+                    relative,
+                )
+                color_limit = _era5_color_limit(
+                    str(era5_paths[product_id]),
+                    _file_mtime(era5_paths[product_id]),
+                    selected_month,
+                    relative,
+                )
+            st.markdown(f"**{product_id} · {selected_date:%Y-%m}**")
+            if points.empty:
+                st.warning("No grid values are available for this selection.")
+                continue
+            reverse_colors = product_id == "Moisture"
+            _render_deck_chart(
+                _build_map(
+                    points,
+                    boundaries_global,
+                    f"{product_id} {mode_label}",
+                    str(selected_month),
+                    reverse_colors=reverse_colors,
+                    fit_longitude_extent=True,
+                    repeat_world=False,
+                    color_limit=color_limit,
+                    focus_bounds=focus_bounds,
+                    month_label=f"{selected_date:%Y-%m}",
+                ),
+                height=455,
+                sync_group="historical-climate-map-views",
+                view_context=focus_iso3 or "global",
+            )
+            _render_map_legend(
+                color_limit,
+                reverse_colors=reverse_colors,
+                negative_label="Drier" if reverse_colors else "Lower temperature",
+                positive_label="Wetter" if reverse_colors else "Higher temperature",
+            )
+            st.caption(
+                f"{source_label} · {len(points):,} grid cells · fixed {calendar.month_name[selected_month]} "
+                f"color scale across years ({mode_label})."
+            )
+
+
 def _render_deck_chart(
     deck: pdk.Deck,
     height: int = 500,
@@ -708,6 +1112,7 @@ def _build_map(
     focus_bounds: tuple[float, float, float, float] | None = None,
     global_zoom_adjustment: float = 0.0,
     global_center_latitude: float | None = None,
+    month_label: str | None = None,
 ) -> pdk.Deck:
     colored = _color_points(
         points,
@@ -777,7 +1182,7 @@ def _build_map(
         tooltip={
             "html": (
                 f"<b>{product_label}</b><br/>"
-                f"Month: {MONTH_LABELS[month]}<br/>"
+                f"Month: {month_label or MONTH_LABELS[month]}<br/>"
                 "Lat: {lat}<br/>Lon: {plot_lon}<br/>Value: {display_value}"
             ),
             "style": {"backgroundColor": "#173f73", "color": "white"},
@@ -866,8 +1271,9 @@ def _country_weighted_timeseries(
     weight_id: str,
     masks_mtime: tuple[tuple[str, float], ...],
     population_mtime: float,
+    data_state: tuple = (),
 ) -> pd.DataFrame:
-    del population_mtime
+    del population_mtime, data_state  # cache keys only
     root = Path(geolat_dir)
     masks = _load_country_masks(geolat_dir, masks_mtime)
     rows = []
@@ -900,7 +1306,16 @@ def _country_weighted_timeseries(
         rows.append(grouped)
     if not rows:
         return pd.DataFrame(columns=["iso_a3", "value", "cells", "target_month", "month"])
-    return pd.concat(rows, ignore_index=True).sort_values(["iso_a3", "target_month"])
+    out = pd.concat(rows, ignore_index=True)
+    # Months with no crop/population weight in a country (e.g. outside the growing season)
+    # count as zero exposure instead of being dropped from the series.
+    full = pd.MultiIndex.from_product(
+        [sorted(masks["iso_a3"].dropna().astype(str).unique()), MONTH_ORDER], names=["iso_a3", "month"]
+    ).to_frame(index=False)
+    out = full.merge(out, on=["iso_a3", "month"], how="left")
+    out["target_month"] = out["month"].map(_month_timestamp)
+    out[["value", "cells", "weight_sum"]] = out[["value", "cells", "weight_sum"]].fillna(0.0)
+    return out.sort_values(["iso_a3", "target_month"])
 
 
 def _country_timeseries_chart(
@@ -995,8 +1410,9 @@ def render_el_nino_event_module(
         return
 
     st.markdown(
-        "This module reads already processed 2026-2027 El Nino event outputs from "
-        "`models/output/Geo_Lat/`. It does not read NetCDF files or perform climate preprocessing."
+        "This module reads processed historical ERA5 grids from `analysis/Dash_Input/` and "
+        "2026-2027 El Nino event outputs from `models/output/Geo_Lat/`. It does not read "
+        "NetCDF files or perform climate preprocessing."
     )
 
     shapefile = repo_root / "data" / "natural_earth" / "ne_110m_admin_0_countries.shp"
@@ -1012,16 +1428,39 @@ def render_el_nino_event_module(
     # mask file, which only exists for those countries), so it keeps using
     # `boundaries` unchanged.
     boundaries_global = _load_country_boundaries(str(shapefile), _file_mtime(shapefile), tuple())
+    _render_historical_climate_section(
+        repo_root,
+        geolat_dir,
+        boundaries_global,
+        dashboard_countries,
+        country_label_func,
+    )
+    st.divider()
+    _render_event_fields(
+        repo_root, geolat_dir, boundaries, boundaries_global, dashboard_countries, selected_country, country_label_func
+    )
+
+
+@st.fragment                                      # one fragment: the two sections share month and map focus
+def _render_event_fields(
+    repo_root: Path,
+    geolat_dir: Path,
+    boundaries: dict,
+    boundaries_global: dict,
+    dashboard_countries: list[str],
+    selected_country: str,
+    country_label_func: Callable[[str], str],
+) -> None:
     st.subheader("Monthly Climate and Crop Fields")
-    focus_options = [None, *dashboard_countries]
-    st.session_state.setdefault("el_nino_field_map_focus", None)
+    focus_options = ["", *dashboard_countries]          # "" = global view; None would show an empty box
+    st.session_state.setdefault("el_nino_field_map_focus", "")
     st.session_state.setdefault(
         "el_nino_weighted_map_focus",
         st.session_state["el_nino_field_map_focus"],
     )
     st.session_state.setdefault("el_nino_month", MONTH_ORDER[0])
     st.session_state.setdefault("weighted_month", st.session_state["el_nino_month"])
-    c1, c2, c3 = st.columns([1.1, 1.65, 1.25])
+    c1, c2, c3 = control_panel("event_fields").columns([1.1, 1.65, 1.25])
     with c1:
         product_id = st.selectbox(
             "Variable",
@@ -1039,7 +1478,7 @@ def render_el_nino_event_module(
         field_focus_iso3 = st.selectbox(
             "Map focus",
             focus_options,
-            format_func=lambda iso3: "Global view" if iso3 is None else country_label_func(iso3),
+            format_func=lambda iso3: "Global view" if not iso3 else country_label_func(iso3),
             key="el_nino_field_map_focus",
             help="Choose a country to set this map's initial center and zoom.",
             on_change=_sync_session_value,
@@ -1077,7 +1516,7 @@ def render_el_nino_event_module(
         if product_id == "Moisture":
             negative_label, positive_label = "Drier", "Wetter"
         elif product_id == "Heat":
-            negative_label, positive_label = "Cooler", "Warmer"
+            negative_label, positive_label = "Lower temperature", "Higher temperature"
         else:
             negative_label, positive_label = "Lower", "Higher"
         _render_map_legend(
@@ -1092,7 +1531,7 @@ def render_el_nino_event_module(
         )
 
     st.subheader("Weighted Climate Exposure")
-    w1, w2, w3, w4 = st.columns([1, 1, 1.65, 1.25])
+    w1, w2, w3, w4 = control_panel("weighted_exposure").columns([1, 1, 1.65, 1.25])
     with w1:
         climate_id = st.selectbox(
             "Climate variable",
@@ -1102,7 +1541,7 @@ def render_el_nino_event_module(
         )
     with w2:
         weight_id = st.selectbox(
-            "Weight",
+            "Crop / weight",
             WEIGHT_PRODUCTS,
             key="weighted_weight",
         )
@@ -1116,7 +1555,7 @@ def render_el_nino_event_module(
         weighted_focus_iso3 = st.selectbox(
             "Map focus",
             focus_options,
-            format_func=lambda iso3: "Global view" if iso3 is None else country_label_func(iso3),
+            format_func=lambda iso3: "Global view" if not iso3 else country_label_func(iso3),
             key="el_nino_weighted_map_focus",
             help="Choose a country to set this map's initial center and zoom.",
             on_change=_sync_session_value,
@@ -1188,8 +1627,8 @@ def render_el_nino_event_module(
     _render_map_legend(
         1.0,
         reverse_colors=(climate_id == "Moisture"),
-        negative_label="Drier exposure" if climate_id == "Moisture" else "Cooler exposure",
-        positive_label="Wetter exposure" if climate_id == "Moisture" else "Warmer exposure",
+        negative_label="Drier exposure" if climate_id == "Moisture" else "Lower-temperature exposure",
+        positive_label="Wetter exposure" if climate_id == "Moisture" else "Higher-temperature exposure",
     )
     countries_mapped = weighted_for_map.get("iso_a3", pd.Series(dtype=str)).nunique()
     st.caption(
@@ -1203,14 +1642,29 @@ def render_el_nino_event_module(
         weight_id,
         masks_mtime,
         population_mtime,
+        data_state=(
+            tuple(MONTH_ORDER),
+            _source_mtime_state(
+                [_product_path(geolat_dir, climate_id)]
+                + ([_product_path(geolat_dir, weight_id)] if weight_id in PRODUCTS else [])
+            ),
+        ),
     )
     if ts.empty:
         st.warning("No country time series could be computed for the current weighted exposure selection.")
         return
 
+    ts_countries = [c for c in dashboard_countries if c in set(ts["iso_a3"].astype(str))]
+    ts_country = control_panel("exposure_country").selectbox(
+        "Country (time series)",
+        ts_countries,
+        index=ts_countries.index(selected_country) if selected_country in ts_countries else 0,
+        format_func=country_label_func,
+        key="el_nino_ts_country",
+    ) if ts_countries else selected_country
     chart = _country_timeseries_chart(
         ts,
-        selected_country,
+        ts_country,
         country_label_func,
         f"{PRODUCTS[climate_id]['label']} weighted by {weight_id}",
         monthly_enso=monthly_enso,

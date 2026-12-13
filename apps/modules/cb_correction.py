@@ -1,0 +1,155 @@
+"""Climate-corrected central-bank forecasts, shown below the forecast-vintage chart.
+
+Display only. Both CSVs are written by TRP_Core_Model/scripts/export_dashboard_correction.py,
+which holds the models (the two real-time corrections of the Dec 2026 slides).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from apps.modules.plot_style import render_plotly_chart
+
+
+DATA_DIR = Path(__file__).resolve().parents[2] / "analysis" / "Central_bank_forecast"
+PATHS, RMSE = DATA_DIR / "CB_correction_paths.csv", DATA_DIR / "CB_correction_rmse.csv"
+BLACK, BLUE, RED = "#111111", "#1769AA", "#C0392B"
+HISTORY_QUARTERS = 8
+
+MODEL_TEXT = {
+    ("THA", "GDP"): (
+        "Corrected forecast = BoT forecast + a + b × ENSO two quarters before the report. "
+        "It has two parts: BoT's average past error, and the ENSO effect."
+    ),
+    ("COL", "GDP"): (
+        "Corrected forecast = BanRep forecast + b × (Western V one quarter before the report − its past "
+        "mean). Only the climate effect is added; BanRep has no average error worth correcting."
+    ),
+}
+WARNINGS = {
+    ("THA", "GDP"): (
+        "The accuracy gain depends on a few unusual years. Without target years 2008, 2009, 2011 and 2014 "
+        "(global crisis, flood, coup), the corrected forecast is **less** accurate than BoT's own: "
+        "RMSE {rmse_corr:.2f} against {rmse_cb:.2f}."
+    ),
+    ("COL", "GDP"): (
+        "The gain is small and comes from three to four quarters ahead. At shorter horizons the correction "
+        "does not improve on BanRep's forecast."
+    ),
+}
+
+
+@st.cache_data(show_spinner=False)
+def _load(path: str, modified_ns: int) -> pd.DataFrame:
+    del modified_ns
+    return pd.read_csv(path, dtype={"h": str} if "rmse" in path else None)
+
+
+def _dates(quarters) -> pd.DatetimeIndex:
+    return pd.PeriodIndex(quarters, freq="Q").to_timestamp(how="end").normalize()
+
+
+def correction_figure(path: pd.DataFrame, realized: pd.Series, country: str, variable: str,
+                      report: str) -> go.Figure:
+    """realized: value by target quarter label, first release."""
+    start = pd.Period(path["target_qtr"].iloc[0], freq="Q") - HISTORY_QUARTERS
+    end = pd.Period(path["target_qtr"].iloc[-1], freq="Q")
+    grid = pd.period_range(start, end, freq="Q").astype(str)
+    series = [
+        ("Realized (first release)", realized.reindex(grid), BLACK, "solid", 2.5),
+        (f"CB forecast: {report}", path.set_index("target_qtr")["CB_forecast"], BLUE, "solid", 3),
+        ("Corrected forecast", path.set_index("target_qtr")["corrected"], RED, "dash", 3),
+    ]
+    fig = go.Figure()
+    for name, values, color, dash, width in series:
+        fig.add_trace(go.Scatter(
+            x=_dates(values.index), y=values.to_numpy(), mode="lines+markers", name=name,
+            line=dict(color=color, dash=dash, width=width), marker=dict(size=7), connectgaps=False,
+            hovertemplate=f"{name}: %{{y:.2f}}%<extra></extra>"))
+    ticks = list(grid)[::2]
+    fig.update_layout(
+        title=f"{country}: {variable} forecast of report {report}, before and after the correction",
+        yaxis_title=f"{variable} YoY (%)", hovermode="x unified", height=430,
+        margin=dict(l=35, r=20, t=90, b=40),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0))
+    fig.update_xaxes(tickvals=_dates(ticks), ticktext=ticks)
+    fig.update_yaxes(zeroline=True, zerolinecolor="#CBD5E1")
+    return fig
+
+
+def _path_table(path: pd.DataFrame, realized: pd.Series, variable: str) -> pd.DataFrame:
+    table = pd.DataFrame({
+        "Target quarter": path["target_qtr"], "CB forecast": path["CB_forecast"],
+        "Average past error": path["average_part"], "Climate effect": path["climate_part"],
+        "Corrected": path["corrected"],
+        "Realized (first release)": path["target_qtr"].map(realized),
+    })
+    if path["average_part"].abs().max() < 1e-6:
+        table = table.drop(columns="Average past error")
+    if table["Realized (first release)"].isna().all():
+        table = table.drop(columns="Realized (first release)")
+    return table
+
+
+def _rmse_table(scores: pd.DataFrame) -> pd.DataFrame:
+    rows = scores[scores["sample"].eq("all")]
+    strong = scores[scores["sample"].eq("regime")].set_index("h")["gain_pct"]
+    return pd.DataFrame({
+        "Quarters ahead": rows["h"].replace("all", "All"), "Forecasts": rows["n"],
+        "CB RMSE": rows["rmse_cb"], "Corrected RMSE": rows["rmse_corr"],
+        "RMSE reduction (%)": rows["gain_pct"],
+        "Reduction, strong signal only (%)": rows["h"].map(strong),
+    })
+
+
+def render_cb_correction(country: str, variable: str, report: str, realized_data: pd.DataFrame) -> None:
+    st.divider()
+    st.subheader("Climate-Corrected Forecast")
+    if not (PATHS.exists() and RMSE.exists()):
+        st.info("No correction data. Run `TRP_Core_Model/scripts/export_dashboard_correction.py`.")
+        return
+    paths = _load(str(PATHS), PATHS.stat().st_mtime_ns)
+    scores = _load(str(RMSE), RMSE.stat().st_mtime_ns)
+    mine = paths[paths["country"].eq(country) & paths["variable"].eq(variable)]
+    if mine.empty:
+        available = paths[["country", "variable"]].drop_duplicates()
+        names = ", ".join(f"{c} {v}" for c, v in available.itertuples(index=False))
+        st.info(f"No climate correction for {country} {variable}. Available: {names}. "
+                "Change the variable and country at the top of this tab.")
+        return
+    path = mine[mine["report_qtr"].eq(report)]
+    st.markdown(MODEL_TEXT[(country, variable)])
+    if path.empty:
+        st.info(f"No correction for report {report}: it needs at least 16 earlier forecast errors per "
+                f"horizon. The first corrected report is {mine['report_qtr'].min()}.")
+    else:
+        first = path.iloc[0]
+        st.caption(
+            f"Report {report}: {first['signal']} was {first['x']:+.2f} in {first['x_quarter']}, "
+            f"a {'strong' if first['strong'] else 'weak'} signal (strong means above "
+            f"{first['strong_cut']:.2f} in size). The model used only errors already known at that report.")
+        realized = realized_data.drop_duplicates("target_qtr").set_index("target_qtr")["realized_CB"]
+        render_plotly_chart(correction_figure(path, realized, country, variable, report),
+                            width="stretch", key=f"cb_correction_{country}_{variable}")
+        number = st.column_config.NumberColumn(format="%.2f")
+        table = _path_table(path, realized, variable)
+        st.dataframe(table, hide_index=True, width="stretch",
+                     column_config={c: number for c in table.columns[1:]})
+        if path["h"].max() > 4:
+            st.caption("Beyond four quarters ahead, the four-quarter correction is used.")
+
+    st.markdown("**Historical Accuracy of the Correction**")
+    mine_scores = scores[scores["country"].eq(country) & scores["variable"].eq(variable)]
+    table = _rmse_table(mine_scores)
+    st.dataframe(table, hide_index=True, width="stretch", column_config={
+        **{c: st.column_config.NumberColumn(format="%.2f") for c in ("CB RMSE", "Corrected RMSE")},
+        **{c: st.column_config.NumberColumn(format="%+.1f") for c in table.columns if "(%)" in c}})
+    st.caption("All reports, real time, against first-release values. Targets in 2020-2021 are not scored. "
+               "Positive reduction = the corrected forecast was closer to the outcome.")
+    without = mine_scores[mine_scores["sample"].eq("ex_events") & mine_scores["h"].eq("all")]
+    values = without.iloc[0].to_dict() if len(without) else {}
+    st.warning(WARNINGS[(country, variable)].format(**values))

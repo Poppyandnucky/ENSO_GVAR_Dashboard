@@ -6,4 +6,15 @@ __pycache__/
 ~
 analysis/Dash_Output/kf_em_diagnostics/
 analysis/Dash_Output/**/*.png
+analysis/Dash_Output/forecast_enso_*/
+analysis/Dash_Output/p0_update_experiment.csv
+analysis/Dash_Output/theta_init_experiment_last_vs_avg4.csv
+analysis/diagnose/output/**/*.csv
+analysis/diagnose/output/**/*.png
+analysis/diagnose/output/**/*.md
+analysis/gvar_panel_streamlit_country_specific_COL_*.csv
 .idea/
+**/backups/
+# ERA5 grids: over 300 MB each, above GitHub's 100 MB limit (keep locally)
+analysis/Dash_Input/temp_era5.csv
+analysis/Dash_Input/precipitation_era5.csv

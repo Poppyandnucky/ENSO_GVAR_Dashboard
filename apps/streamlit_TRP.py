@@ -34,22 +34,17 @@ from apps.modules.plot_style import (
     plot_font_size,
     render_plotly_chart,
 )
+from apps.modules.cb_cpi_forecasts import render_cb_forecasts
+from apps.modules.teleconnection import render_teleconnection
 
 import warnings
 warnings.simplefilter("default", Warning)
 
-STRUCTURAL_BREAK_DIR = _ROOT / "structural_break"
-GEMINI_OUTPUT_DIR = STRUCTURAL_BREAK_DIR / "gemini output"
-WB_TOP4_PATH = STRUCTURAL_BREAK_DIR / "wb_top4.csv"
-PREGENERATED_MAP_DIR = STRUCTURAL_BREAK_DIR / "map1998-2024"
 PIPELINE_PICKLE_CANDIDATES = [
-    STRUCTURAL_BREAK_DIR / "gvar_pipeline_results.pkl",
-    STRUCTURAL_BREAK_DIR / "Dash_Input" / "gvar_pipeline_results.pkl",
     _ROOT / "Dash_Input" / "gvar_pipeline_results.pkl",
 ]
 FORECAST_PICKLE_CANDIDATES = [
     _ROOT / "Dash_Input" / "gvar_forecast_results.pkl",
-    _ROOT / "analysis" / "Dash_Input" / "gvar_forecast_results.pkl",
 ]
 CORE_COUNTRIES = [
     "BRA",
@@ -125,20 +120,12 @@ ENSO_FORECAST_MAX = {
 }
 
 HELP_TEXT = {
-    "country": "Primary country used as the default selection across dashboard tabs.",
-    "response": "Macroeconomic response variable used for scenario charts and impact summaries.",
     "enso_forecast": "Forecast ENSO index value for the next quarter. Positive values indicate El Nino-like conditions; negative values indicate La Nina-like conditions.",
     "stress_threshold": "Percentile cutoff used to define an extreme physical stress event. Higher values focus on rarer, more severe heat or moisture outcomes.",
     "baseline_probability": "Unconditional probability implied by the selected stress threshold before applying ENSO information.",
     "enso_probability": "Estimated probability after conditioning on the selected ENSO forecast. The delta compares this value with the stored baseline probability.",
     "risk_summary": "Country-level probabilities generated from the selected ENSO forecast and stress threshold.",
     "scenario_countries": "Countries included in the scenario forecast charts, summary tables, and cumulative impact maps.",
-    "sb_countries": "Countries shown in the structural-break score, document-evidence, Gemini output, and overlap panels.",
-    "llm_overlay": "Adds highlighted years where the Gemini/LLM evidence flags a supported structural break.",
-    "score_series": "Score diagnostics to plot. Innovation captures forecast surprise; coefficient change captures parameter movement; composite combines available signals.",
-    "wb_year": "World Bank document year used to display the top supporting document records.",
-    "impact_window": "Number of future quarters used when computing observed-impact and model-surprise scores. Larger values emphasize longer-lasting changes and reduce sensitivity to short-term fluctuations.",
-    "map_year": "Pre-generated structural-break map year to display.",
 }
 
 GUIDE_SECTIONS = [
@@ -175,23 +162,6 @@ GUIDE_SECTIONS = [
         "how countries responded during previous ENSO episodes and whether current projections are "
         "consistent with historical experience.",
         "What happened during past major ENSO events?",
-    ),
-    (
-        "Structural Break Analysis",
-        "This tab evaluates whether climate-economy relationships have changed over time. Structural "
-        "breaks may arise from policy reforms, economic transitions, technological change, trade "
-        "shifts, financial crises, or other major events.",
-        [
-            "Time-varying Kalman filter coefficients",
-            "Structural-break scores",
-            "Estimated ENSO sensitivities through time",
-            "Supporting World Bank documents",
-            "Gemini-generated summaries of potential break drivers",
-        ],
-        "Changes in model coefficients may indicate that historical climate responses are no longer "
-        "stable. Structural-break information can help users identify periods when climate-economic "
-        "relationships strengthened, weakened, or changed direction.",
-        "Can historical climate-economy relationships be assumed to remain valid today?",
     ),
 ]
 
@@ -246,31 +216,37 @@ def inject_global_control_styles(font_size: int):
         .stTabs [role="tab"] p {
             font-size: var(--dashboard-tab-font-size) !important;
         }
-        [data-testid="stLayoutWrapper"]:has(.st-key-analysis_scope_panel) {
+        .st-key-primary_tabs div:has(> [role="tablist"]) {
             position: sticky;
             top: 3.5rem;
             z-index: 999;
         }
-        [role="tablist"][data-dashboard-primary-tabs="true"] {
-            position: sticky;
-            top: calc(3.5rem + var(--analysis-scope-sticky-height, 0px));
-            z-index: 998;
+        .st-key-primary_tabs [role="tablist"] {
             background-color: #ebf2f8;
             box-shadow: 0 2px 5px rgba(0, 0, 0, 0.08);
         }
-        .st-key-analysis_scope_panel {
+        [data-testid="stLayoutWrapper"]:has(> [class*="st-key-scope_"]) {
+            position: sticky;
+            top: calc(3.5rem + var(--dashboard-tab-font-size) * 1.4 + 1rem);
+            z-index: 998;
+        }
+        [class*="st-key-scope_"],
+        [class*="st-key-controls_"] {
             background-color: #eef5fc;
             border-left: 5px solid #2c6fb7;
             border-radius: 8px;
-            padding: 18px 22px 16px 22px;
-            margin-bottom: 20px;
+            padding: 12px 22px 14px 22px;
+        }
+        [class*="st-key-scope_"] {
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
         }
-        .st-key-analysis_scope_panel h3 {
+        [class*="st-key-scope_"] h3 {
             margin: 0;
+            padding: 0;
             color: #173f73;
             font-size: 1.35rem;
             font-weight: 800;
+            white-space: nowrap;
         }
         .analysis-scope-heading {
             display: flex;
@@ -292,32 +268,20 @@ def inject_global_control_styles(font_size: int):
             line-height: 18px;
             cursor: help;
         }
-        .st-key-analysis_scope_panel p {
-            margin: 0 0 14px 0;
-            color: #34506f;
-            font-size: 1.08rem;
-            line-height: 1.45;
-        }
-        .st-key-analysis_scope_panel [data-testid="stSelectbox"] label p {
+        :is([class*="st-key-scope_"], [class*="st-key-controls_"]) [data-testid="stWidgetLabel"] p {
             color: #27466d;
-            font-size: 1.05rem;
             font-weight: 650;
-            margin-bottom: 6px;
         }
-        .st-key-analysis_scope_panel [data-baseweb="select"] > div {
+        :is([class*="st-key-scope_"], [class*="st-key-controls_"]) [data-testid="stSelectbox"] [data-baseweb="select"] > div {
             background-color: rgba(26, 82, 140, 0.92) !important;
             border-color: rgba(26, 82, 140, 0.92) !important;
-            min-height: 54px;
         }
-        .st-key-analysis_scope_panel [data-baseweb="select"] div,
-        .st-key-analysis_scope_panel [data-baseweb="select"] span,
-        .st-key-analysis_scope_panel [data-baseweb="select"] input {
+        :is([class*="st-key-scope_"], [class*="st-key-controls_"]) [data-testid="stSelectbox"] [data-baseweb="select"] :is(div, span, input) {
             color: #ffffff !important;
             -webkit-text-fill-color: #ffffff !important;
-            font-size: calc(var(--dashboard-font-size) * 1.12) !important;
             font-weight: 700;
         }
-        .st-key-analysis_scope_panel [data-baseweb="select"] svg {
+        :is([class*="st-key-scope_"], [class*="st-key-controls_"]) [data-testid="stSelectbox"] [data-baseweb="select"] svg {
             fill: #ffffff !important;
             color: #ffffff !important;
         }
@@ -341,127 +305,6 @@ def inject_global_control_styles(font_size: int):
 
 def reset_dashboard_font_size(default_size: int) -> None:
     st.session_state[DASHBOARD_FONT_STATE_KEY] = default_size
-
-
-def install_analysis_scope_tab_observer() -> None:
-    """Hide global controls on tabs that do not use country/response selections."""
-    components.html(
-        """
-        <!doctype html>
-        <html><body><script>
-        (() => {
-          const parentDocument = window.parent.document;
-          const climateTabText = "2026-27 El Nino Event";
-          const scopeHiddenTabs = new Set([
-            climateTabText,
-            "Dashboard Guide",
-            "Feedback",
-          ]);
-          let previousActiveTabText = null;
-
-          function findClimateTab() {
-            return Array.from(
-              parentDocument.querySelectorAll('[role="tablist"] [role="tab"]')
-            ).find((tab) => tab.textContent.trim() === climateTabText);
-          }
-
-          function updateAnalysisScope() {
-            const climateTab = findClimateTab();
-            const scopePanel = parentDocument.querySelector('.st-key-analysis_scope_panel');
-            if (!climateTab || !scopePanel) return;
-            const scopeWrapper = scopePanel.closest('[data-testid="stLayoutWrapper"]') || scopePanel;
-            const primaryTabList = climateTab.closest('[role="tablist"]');
-            const activeTab = primaryTabList?.querySelector('[role="tab"][aria-selected="true"]');
-            const activeTabText = activeTab?.textContent.trim();
-            const scopeShouldHide = scopeHiddenTabs.has(activeTabText);
-            if (scopeShouldHide) {
-              scopeWrapper.style.setProperty('display', 'none', 'important');
-            } else {
-              scopeWrapper.style.removeProperty('display');
-            }
-            if (primaryTabList) {
-              primaryTabList.dataset.dashboardPrimaryTabs = 'true';
-              const scopeHeight = scopeShouldHide
-                ? 0
-                : scopeWrapper.getBoundingClientRect().height;
-              primaryTabList.style.setProperty(
-                '--analysis-scope-sticky-height',
-                `${scopeHeight}px`,
-              );
-            }
-            if (
-              activeTabText === 'Structural Break Analysis' &&
-              previousActiveTabText !== 'Structural Break Analysis'
-            ) {
-              window.setTimeout(() => {
-                const mapFrame = parentDocument.querySelector(
-                  '.st-key-structural_break_map_frame iframe'
-                );
-                const mapHtml = mapFrame?.getAttribute('srcdoc');
-                if (mapFrame && mapHtml) {
-                  mapFrame.removeAttribute('srcdoc');
-                  window.requestAnimationFrame(() => {
-                    mapFrame.setAttribute('srcdoc', mapHtml);
-                  });
-                }
-              }, 75);
-            }
-            previousActiveTabText = activeTabText;
-            if (activeTabText === 'Structural Break Analysis') {
-              const notifyMapIframes = () => {
-                parentDocument.querySelectorAll('iframe').forEach((iframe) => {
-                  iframe.contentWindow?.postMessage(
-                    {type: 'dashboard-tab-visible', tab: 'Structural Break Analysis'},
-                    '*',
-                  );
-                });
-              };
-              [0, 100, 300, 750].forEach((delay) => {
-                window.setTimeout(notifyMapIframes, delay);
-              });
-            }
-          }
-
-          updateAnalysisScope();
-          const observer = new MutationObserver(updateAnalysisScope);
-          observer.observe(parentDocument.body, {
-            subtree: true,
-            attributes: true,
-            attributeFilter: ['aria-selected'],
-          });
-          const scopePanel = parentDocument.querySelector('.st-key-analysis_scope_panel');
-          const scopeResizeObserver = scopePanel
-            ? new ResizeObserver(updateAnalysisScope)
-            : null;
-          if (scopeResizeObserver) scopeResizeObserver.observe(scopePanel);
-          window.parent.addEventListener('resize', updateAnalysisScope);
-          const activeTabResizeTimer = window.setInterval(() => {
-            const activeTab = findClimateTab()
-              ?.closest('[role="tablist"]')
-              ?.querySelector('[role="tab"][aria-selected="true"]');
-            if (activeTab?.textContent.trim() !== 'Structural Break Analysis') return;
-            parentDocument.querySelectorAll('iframe').forEach((iframe) => {
-              iframe.contentWindow?.postMessage(
-                {type: 'dashboard-tab-visible', tab: 'Structural Break Analysis'},
-                '*',
-              );
-            });
-          }, 750);
-
-          const iframeHost = window.frameElement?.closest('[data-testid="stElementContainer"]');
-          if (iframeHost) iframeHost.style.display = 'none';
-          window.addEventListener('beforeunload', () => {
-            observer.disconnect();
-            if (scopeResizeObserver) scopeResizeObserver.disconnect();
-            window.clearInterval(activeTabResizeTimer);
-            window.parent.removeEventListener('resize', updateAnalysisScope);
-          });
-        })();
-        </script></body></html>
-        """,
-        height=1,
-        tab_index=-1,
-    )
 
 
 def render_current_selection(country, response_var):
@@ -549,13 +392,6 @@ NAME_TO_ISO.update(
         "russian federation": "RUS",
     }
 )
-
-
-def country_to_iso3(value):
-    s = str(value).strip()
-    if len(s) == 3 and s.upper().isalpha():
-        return s.upper()
-    return NAME_TO_ISO.get(_norm_country_name(s))
 
 
 def iso3_to_label(iso3):
@@ -662,55 +498,6 @@ def build_climate_probability_rows(_panel_path, enso_forecast, heat_moist_pct):
             }
         )
     return pd.DataFrame(rows)
-
-
-@st.cache_data
-def load_wb_top4():
-    if not WB_TOP4_PATH.exists():
-        return pd.DataFrame()
-    df = pd.read_csv(WB_TOP4_PATH, low_memory=False)
-    df["country"] = df["country"].astype(str).str.strip()
-    df["year"] = pd.to_numeric(df.get("break_year"), errors="coerce")
-    return df
-
-
-def _extract_field(raw_text, field):
-    if pd.isna(raw_text):
-        return None
-    pattern = rf"{field}\s*:\s*(.+)"
-    m = re.search(pattern, str(raw_text), flags=re.IGNORECASE)
-    return m.group(1).strip() if m else None
-
-
-@st.cache_data
-def load_gemini_outputs():
-    if not GEMINI_OUTPUT_DIR.exists():
-        return pd.DataFrame()
-    files = sorted(GEMINI_OUTPUT_DIR.glob("*.csv"))
-    frames = []
-    for f in files:
-        try:
-            df = pd.read_csv(f, low_memory=False)
-            df["source_file"] = f.name
-            frames.append(df)
-        except Exception:
-            continue
-    if not frames:
-        return pd.DataFrame()
-    out = pd.concat(frames, ignore_index=True)
-    out["country"] = out["country"].astype(str).str.strip()
-    out["year"] = pd.to_numeric(out.get("break_year"), errors="coerce")
-    out["break_supported"] = pd.to_numeric(
-        out["raw_output"].map(lambda x: _extract_field(x, "break_supported")), errors="coerce"
-    )
-    out["confidence"] = pd.to_numeric(
-        out["raw_output"].map(lambda x: _extract_field(x, "confidence")), errors="coerce"
-    )
-    out["break_type"] = out["raw_output"].map(lambda x: _extract_field(x, "break_type"))
-    out["summary"] = out["raw_output"].map(lambda x: _extract_field(x, "summary"))
-    out["llm_joint_score"] = out["break_supported"].fillna(0) * out["confidence"].fillna(0)
-    out["iso3"] = out["country"].map(country_to_iso3)
-    return out
 
 
 @st.cache_data
@@ -888,11 +675,20 @@ def _forecast_scenarios_for_country(bundle, country_bundles, country):
 CLIMATE_TOGGLE_OPTIONS = {
     "ENSO": "ENSO",
     "IOD": "IOD",
-    "HeatDry": "Crop-weighted heat/dryness index",
-    "HeatDryF": "Crop-weighted heat/dryness forecast index",
-    "HeatDryYoY": "Crop-weighted heat/dryness YoY index",
+    "Heat": "Crop-weighted heat index",
+    "Dry": "Crop-weighted dryness index",
     "OIL_YoY": "Oil price YoY",
+    "ENSO_L2": "ENSO (lag 2)",
+    "IOD_L2": "IOD (lag 2)",
+    "Heat_L2": "Crop-weighted heat index (lag 2)",
+    "Dry_L2": "Crop-weighted dryness index (lag 2)",
+    # Legacy names, only in country pickles approved before the Dec 8 2026 panel change
+    "HeatDryYoY": "Crop-weighted heat/dryness index (legacy, original HeatDry)",
+    "HeatDry": "Truncated heat index (legacy HeatDry)",
+    "HeatDryF": "Truncated dryness index (legacy HeatDryF)",
 }
+HEAT_TOGGLE_VARS = ("Heat", "Heat_L2", "HeatDryYoY", "HeatDry", "HeatDryF")   # y_hat_heat0 counterfactual
+DRY_TOGGLE_VARS = ("Dry", "Dry_L2")                                          # y_hat_dry0 counterfactual
 _CLIMATE_TOGGLE_ORDER = {v: i for i, v in enumerate(CLIMATE_TOGGLE_OPTIONS)}
 
 # Match CLIMATE_VARIANT_COMBOS in gvar_kf_forecast.py.
@@ -902,30 +698,36 @@ CLIMATE_VARIANT_CHOICES = {
         "label": f"ENSO + {CLIMATE_TOGGLE_OPTIONS['OIL_YoY']}",
         "vars": ["ENSO", "OIL_YoY"],
     },
-    "ENSO+HeatDry": {
-        "label": f"ENSO + {CLIMATE_TOGGLE_OPTIONS['HeatDry']}",
-        "vars": ["ENSO", "HeatDry"],
+    "ENSO+Heat": {
+        "label": f"ENSO + {CLIMATE_TOGGLE_OPTIONS['Heat']}",
+        "vars": ["ENSO", "Heat"],
     },
-    "ENSO+HeatDry+OIL_YoY": {
-        "label": f"ENSO + {CLIMATE_TOGGLE_OPTIONS['HeatDry']} + {CLIMATE_TOGGLE_OPTIONS['OIL_YoY']}",
-        "vars": ["ENSO", "HeatDry", "OIL_YoY"],
+    "ENSO+Heat+OIL_YoY": {
+        "label": f"ENSO + {CLIMATE_TOGGLE_OPTIONS['Heat']} + {CLIMATE_TOGGLE_OPTIONS['OIL_YoY']}",
+        "vars": ["ENSO", "Heat", "OIL_YoY"],
     },
-    "HeatDry+OIL_YoY": {
-        "label": f"{CLIMATE_TOGGLE_OPTIONS['OIL_YoY']} + {CLIMATE_TOGGLE_OPTIONS['HeatDry']}",
-        "vars": ["OIL_YoY", "HeatDry"],
+    "Heat+OIL_YoY": {
+        "label": f"{CLIMATE_TOGGLE_OPTIONS['OIL_YoY']} + {CLIMATE_TOGGLE_OPTIONS['Heat']}",
+        "vars": ["OIL_YoY", "Heat"],
     },
     "IOD": {"label": "IOD only", "vars": ["IOD"]},
     "IOD+OIL_YoY": {
         "label": f"IOD + {CLIMATE_TOGGLE_OPTIONS['OIL_YoY']}",
         "vars": ["IOD", "OIL_YoY"],
     },
-    "IOD+HeatDry": {
-        "label": f"IOD + {CLIMATE_TOGGLE_OPTIONS['HeatDry']}",
-        "vars": ["IOD", "HeatDry"],
+    "IOD+Heat": {
+        "label": f"IOD + {CLIMATE_TOGGLE_OPTIONS['Heat']}",
+        "vars": ["IOD", "Heat"],
     },
-    "IOD+HeatDry+OIL_YoY": {
-        "label": f"IOD + {CLIMATE_TOGGLE_OPTIONS['HeatDry']} + {CLIMATE_TOGGLE_OPTIONS['OIL_YoY']}",
-        "vars": ["IOD", "HeatDry", "OIL_YoY"],
+    "IOD+Heat+OIL_YoY": {
+        "label": f"IOD + {CLIMATE_TOGGLE_OPTIONS['Heat']} + {CLIMATE_TOGGLE_OPTIONS['OIL_YoY']}",
+        "vars": ["IOD", "Heat", "OIL_YoY"],
+    },
+    "Heat": {"label": f"{CLIMATE_TOGGLE_OPTIONS['Heat']} only", "vars": ["Heat"]},
+    "Dry": {"label": f"{CLIMATE_TOGGLE_OPTIONS['Dry']} only", "vars": ["Dry"]},
+    "Heat+Dry": {
+        "label": f"{CLIMATE_TOGGLE_OPTIONS['Heat']} + {CLIMATE_TOGGLE_OPTIONS['Dry']}",
+        "vars": ["Heat", "Dry"],
     },
 }
 
@@ -1027,6 +829,9 @@ def _forecast_country_frame(
                     "no_heat_value": np.nan,
                     "impact_vs_no_heat": np.nan,
                     "heat0_var": None,
+                    "no_dry_value": np.nan,
+                    "impact_vs_no_dry": np.nan,
+                    "dry0_var": None,
                     "actual_value": np.nan,
                     "coefficient_method": np.nan,
                     "coefficient_method_available": np.nan,
@@ -1102,6 +907,10 @@ def _forecast_country_frame(
         if d.get("y_hat_heat0") is not None:
             heat_base = _to_raw_y(d, d["y_hat_heat0"], panel_df, country)[:, idx][keep]
         heat0_var = d.get("heat0_var")
+        dry_base = None
+        if d.get("y_hat_dry0") is not None:
+            dry_base = _to_raw_y(d, d["y_hat_dry0"], panel_df, country)[:, idx][keep]
+        dry0_var = d.get("dry0_var")
         actual_value = np.array(
             [actual_lookup.get(pd.Timestamp(x).to_period("Q").to_timestamp(), np.nan) for x in q],
             dtype=float,
@@ -1123,6 +932,9 @@ def _forecast_country_frame(
                     "no_heat_value": heat_base if heat_base is not None else np.nan,
                     "impact_vs_no_heat": y - heat_base if heat_base is not None else np.nan,
                     "heat0_var": heat0_var,
+                    "no_dry_value": dry_base if dry_base is not None else np.nan,
+                    "impact_vs_no_dry": y - dry_base if dry_base is not None else np.nan,
+                    "dry0_var": dry0_var,
                     "actual_value": actual_value,
                     "coefficient_method": FORECAST_COEFF_METHOD_OPTIONS.get(coeff_method, "Last quarter"),
                     "coefficient_method_available": bool(method_available),
@@ -1179,6 +991,9 @@ def summarize_forecast_ranges(plot_df):
             impact_heat_min=("impact_vs_no_heat", "min"),
             impact_heat_mean=("impact_vs_no_heat", "mean"),
             impact_heat_max=("impact_vs_no_heat", "max"),
+            impact_dry_min=("impact_vs_no_dry", "min"),
+            impact_dry_mean=("impact_vs_no_dry", "mean"),
+            impact_dry_max=("impact_vs_no_dry", "max"),
             value_min=("value", "min"),
             value_mean=("value", "mean"),
             value_max=("value", "max"),
@@ -1192,7 +1007,7 @@ def summarize_forecast_ranges(plot_df):
         scenario_df.groupby(
             ["country", "scenario"],
             as_index=False,
-        )[["impact_vs_no_enso", "impact_vs_no_iod", "impact_vs_no_heat"]]
+        )[["impact_vs_no_enso", "impact_vs_no_iod", "impact_vs_no_heat", "impact_vs_no_dry"]]
         .sum(min_count=1)
         .groupby("country", as_index=False)
         .agg(
@@ -1205,6 +1020,9 @@ def summarize_forecast_ranges(plot_df):
             cumulative_heat_min=("impact_vs_no_heat", "min"),
             cumulative_heat_mean=("impact_vs_no_heat", "mean"),
             cumulative_heat_max=("impact_vs_no_heat", "max"),
+            cumulative_dry_min=("impact_vs_no_dry", "min"),
+            cumulative_dry_mean=("impact_vs_no_dry", "mean"),
+            cumulative_dry_max=("impact_vs_no_dry", "max"),
         )
     )
     return q_summary, c_summary
@@ -1298,8 +1116,8 @@ def plot_selected_country_forecast(plot_df, response_var, country_label, counter
     """Draw one forecast path against the selected climate-driver counterfactual."""
     if plot_df.empty:
         return None
-    if counterfactual == "heat":
-        cf_col = "no_heat_value"
+    if counterfactual in ("heat", "dry"):
+        cf_col = "no_heat_value" if counterfactual == "heat" else "no_dry_value"
         driver_label = heat_label or "climate driver"
         cf_name = f"No-{driver_label} counterfactual"
         cf_hover_note = f"Future {driver_label} held at its baseline"
@@ -1785,455 +1603,6 @@ def render_synchronized_impact_maps(map_figures):
     return True
 
 
-def _percent_rank(s):
-    x = pd.to_numeric(s, errors="coerce")
-    if x.notna().sum() <= 1:
-        return pd.Series(np.nan, index=s.index)
-    return x.rank(pct=True)
-
-
-def _forward_rolling_mean(s, window):
-    # Event-year view: score at t summarizes impact from t through t+window-1.
-    return s.iloc[::-1].rolling(window=window, min_periods=1).mean().iloc[::-1]
-
-
-def build_raw_macro_impact_yearly(panel, iso3, horizon_q=8, macro_vars=None):
-    """
-    Raw impact formula:
-      RawImpact_q = mean_v percentile_rank_c(|Macro_v,q - Macro_v,q-1|)
-      RawImpact_y = mean_{q in year y} forward_avg_horizon(RawImpact_q)
-    """
-    if macro_vars is None:
-        macro_vars = MACRO_IMPACT_VARS
-    vars_use = [v for v in macro_vars if v in panel.columns]
-    if not vars_use or "country" not in panel or "quarter" not in panel:
-        return pd.DataFrame()
-
-    df = panel[panel["country"].astype(str) == iso3].copy()
-    if df.empty:
-        return pd.DataFrame()
-    df["quarter"] = pd.to_datetime(df["quarter"], errors="coerce")
-    df = df.dropna(subset=["quarter"]).sort_values("quarter").reset_index(drop=True)
-    if df.empty:
-        return pd.DataFrame()
-
-    pct_cols = []
-    for v in vars_use:
-        d = pd.to_numeric(df[v], errors="coerce").diff().abs()
-        col = f"{v}_raw_pct"
-        df[col] = _percent_rank(d)
-        pct_cols.append(col)
-
-    df["raw_impact_score"] = df[pct_cols].mean(axis=1)
-    df["raw_impact_score"] = _forward_rolling_mean(df["raw_impact_score"], int(horizon_q))
-    df["year"] = df["quarter"].dt.year
-    out = (
-        df.groupby("year", as_index=False)["raw_impact_score"]
-        .mean()
-        .dropna(subset=["raw_impact_score"])
-    )
-    return out
-
-
-def build_model_surprise_yearly(df_sc, horizon_q=8):
-    """
-    Model surprise formula:
-      Surprise_q = percentile_rank_c(preferred model diagnostic)
-      Surprise_y = mean_{q in year y} forward_avg_horizon(Surprise_q)
-    Preferred diagnostic: composite_score, then score, then innovation_score.
-    """
-    if df_sc is None or df_sc.empty:
-        return pd.DataFrame()
-    score_col = next(
-        (c for c in ["composite_score", "score", "innovation_score"] if c in df_sc.columns),
-        None,
-    )
-    if score_col is None:
-        return pd.DataFrame()
-
-    df = df_sc.copy()
-    if "quarter" in df.columns:
-        df["quarter"] = pd.to_datetime(df["quarter"], errors="coerce")
-        df = df.dropna(subset=["quarter"]).sort_values("quarter")
-        df["year"] = df["quarter"].dt.year
-    elif "year" in df.columns:
-        df["year"] = pd.to_numeric(df["year"], errors="coerce")
-        df = df.dropna(subset=["year"]).sort_values("year")
-    else:
-        return pd.DataFrame()
-
-    df["model_surprise_score"] = _percent_rank(df[score_col])
-    if "quarter" in df.columns:
-        df["model_surprise_score"] = _forward_rolling_mean(
-            df["model_surprise_score"], int(horizon_q)
-        )
-
-    out = (
-        df.groupby("year", as_index=False)["model_surprise_score"]
-        .mean()
-        .dropna(subset=["model_surprise_score"])
-    )
-    out["year"] = out["year"].astype(int)
-    return out
-
-
-def build_break_evidence_years(llm_overlay_df, iso3):
-    if llm_overlay_df is None or llm_overlay_df.empty:
-        return []
-    if "iso3" not in llm_overlay_df or "year" not in llm_overlay_df:
-        return []
-    df = llm_overlay_df[llm_overlay_df["iso3"] == iso3].copy()
-    if df.empty or "break_supported" not in df:
-        return []
-    supported = pd.to_numeric(df["break_supported"], errors="coerce").fillna(0) == 1
-    years = pd.to_numeric(df.loc[supported, "year"], errors="coerce").dropna()
-    return sorted(set(years.astype(int).tolist()))
-
-
-def build_climate_related_break_years(llm_overlay_df, iso3):
-    if llm_overlay_df is None or llm_overlay_df.empty:
-        return []
-    if "iso3" not in llm_overlay_df or "year" not in llm_overlay_df:
-        return []
-    df = llm_overlay_df[llm_overlay_df["iso3"] == iso3].copy()
-    if df.empty or "break_supported" not in df:
-        return []
-    supported = pd.to_numeric(df["break_supported"], errors="coerce").fillna(0) == 1
-    if "climate_related" in df.columns:
-        climate = pd.to_numeric(df["climate_related"], errors="coerce").fillna(0) == 1
-    else:
-        climate = pd.Series(False, index=df.index)
-    years = pd.to_numeric(df.loc[supported & climate, "year"], errors="coerce").dropna()
-    return sorted(set(years.astype(int).tolist()))
-
-
-def plot_impact_overlap(raw_yearly, surprise_yearly, info_years, climate_years, iso3):
-    fig = go.Figure()
-
-    raw_top = (
-        raw_yearly.nlargest(5, "raw_impact_score")["year"].astype(int).tolist()
-        if not raw_yearly.empty
-        else []
-    )
-    surprise_top = (
-        surprise_yearly.nlargest(5, "model_surprise_score")["year"].astype(int).tolist()
-        if not surprise_yearly.empty
-        else []
-    )
-
-    raw_lookup = (
-        raw_yearly.set_index("year")["raw_impact_score"].to_dict()
-        if not raw_yearly.empty
-        else {}
-    )
-    surprise_lookup = (
-        surprise_yearly.set_index("year")["model_surprise_score"].to_dict()
-        if not surprise_yearly.empty
-        else {}
-    )
-    info_set = set(int(y) for y in info_years)
-    climate_set = set(int(y) for y in climate_years)
-    raw_top_set = set(raw_top)
-    surprise_top_set = set(surprise_top)
-
-    if not raw_yearly.empty:
-        raw_custom = []
-        for y in raw_yearly["year"].astype(int).tolist():
-            raw_custom.append(
-                [
-                    "Yes" if y in info_set else "No",
-                    "Yes" if y in climate_set else "No",
-                    "Yes" if y in raw_top_set else "No",
-                    "Yes" if y in surprise_top_set else "No",
-                    surprise_lookup.get(y, np.nan),
-                ]
-            )
-        fig.add_trace(
-            go.Scatter(
-                x=raw_yearly["year"],
-                y=raw_yearly["raw_impact_score"],
-                mode="lines+markers",
-                name="Observed impact",
-                line=dict(color="#d95f02"),
-                customdata=np.asarray(raw_custom, dtype=object),
-                hovertemplate=(
-                    "Country: " + iso3
-                    + "<br>Year: %{x}"
-                    + "<br>Observed-impact score: %{y:.3f}"
-                    + "<br>Model-surprise score: %{customdata[4]:.3f}"
-                    + "<br>Documented break year: %{customdata[0]}"
-                    + "<br>Climate-related break year: %{customdata[1]}"
-                    + "<br>Top-5 observed-impact year: %{customdata[2]}"
-                    + "<br>Top-5 model-surprise year: %{customdata[3]}"
-                    + "<extra></extra>"
-                ),
-            )
-        )
-
-    if not surprise_yearly.empty:
-        surprise_custom = []
-        for y in surprise_yearly["year"].astype(int).tolist():
-            surprise_custom.append(
-                [
-                    "Yes" if y in info_set else "No",
-                    "Yes" if y in climate_set else "No",
-                    "Yes" if y in raw_top_set else "No",
-                    "Yes" if y in surprise_top_set else "No",
-                    raw_lookup.get(y, np.nan),
-                ]
-            )
-        fig.add_trace(
-            go.Scatter(
-                x=surprise_yearly["year"],
-                y=surprise_yearly["model_surprise_score"],
-                mode="lines+markers",
-                name="Model surprise",
-                line=dict(color="#1f77b4"),
-                customdata=np.asarray(surprise_custom, dtype=object),
-                hovertemplate=(
-                    "Country: " + iso3
-                    + "<br>Year: %{x}"
-                    + "<br>Model-surprise score: %{y:.3f}"
-                    + "<br>Observed-impact score: %{customdata[4]:.3f}"
-                    + "<br>Documented break year: %{customdata[0]}"
-                    + "<br>Climate-related break year: %{customdata[1]}"
-                    + "<br>Top-5 observed-impact year: %{customdata[2]}"
-                    + "<br>Top-5 model-surprise year: %{customdata[3]}"
-                    + "<extra></extra>"
-                ),
-            )
-        )
-
-    for yr in info_years:
-        fig.add_vrect(
-            x0=yr - 0.5,
-            x1=yr + 0.5,
-            fillcolor="gold",
-            opacity=0.14,
-            line_width=0,
-            layer="below",
-        )
-    for yr in raw_top:
-        fig.add_vrect(
-            x0=yr - 0.35,
-            x1=yr + 0.35,
-            fillcolor="#d95f02",
-            opacity=0.10,
-            line_width=0,
-            layer="below",
-        )
-    for yr in surprise_top:
-        fig.add_vrect(
-            x0=yr - 0.20,
-            x1=yr + 0.20,
-            fillcolor="#1f77b4",
-            opacity=0.12,
-            line_width=0,
-            layer="below",
-        )
-
-    fig.update_layout(
-        title=f"{iso3_to_label(iso3)}: Observed impact, model surprise, and candidate structural-break years",
-        xaxis_title="Year",
-        yaxis_title="Percentile score, forward-window averaged",
-        yaxis=dict(range=[0, 1]),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        margin=dict(l=20, r=20, t=70, b=40),
-    )
-    return fig, raw_top, surprise_top
-
-
-def render_break_shading_legend():
-    st.caption(
-        "Shaded regions indicate years identified as potential structural breaks based on "
-        "documentary evidence, unusually large economic changes, or unusually large model surprises."
-    )
-    legend_items = [
-        (
-            "#FFD700",
-            "Documented break year",
-            "supported by documentary evidence (policy reforms, crises, droughts, trade changes, etc.)",
-        ),
-        (
-            "#d95f02",
-            "Top-5 observed-impact year",
-            "unusually large economic changes in the data",
-        ),
-        (
-            "#1f77b4",
-            "Top-5 model-surprise year",
-            "unusually difficult to explain changes using the model alone",
-        ),
-    ]
-    cols = st.columns([1.15, 1.25, 1.25])
-    for col, (color, label, help_text) in zip(cols, legend_items):
-        with col:
-            st.markdown(
-                f"""
-                <span style="display:inline-block;width:10px;height:10px;background:{color};opacity:0.65;border:1px solid #bbb;margin-right:6px;"></span>
-                {label}
-                """,
-                unsafe_allow_html=True,
-            )
-
-
-def render_map_color_legend():
-    legend_items = [
-        ("#1f77b4", "Structural break"),
-        ("#2ca02c", "Potential climate-related structural break"),
-    ]
-    cols = st.columns([0.35, 0.65])
-    for col, (color, label) in zip(cols, legend_items):
-        with col:
-            st.markdown(
-                f"""
-                <span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:{color};border:1px solid #777;margin-right:6px;"></span>
-                {label}
-                """,
-                unsafe_allow_html=True,
-            )
-
-
-def prepare_structural_break_map_html(html_text: str, font_size: int) -> str:
-    """Restyle a pre-generated Plotly map for the dashboard."""
-    html_text = re.sub(
-        r'"title":\{"text":"Structural Break Map - \d{4}"\}',
-        (
-            '"title":{"text":""},"height":850,"autosize":true,'
-            '"margin":{"l":5,"r":5,"t":10,"b":5},'
-            f'"font":{{"size":{font_size}}},'
-            f'"hoverlabel":{{"font":{{"size":{font_size}}}}},'
-            '"paper_bgcolor":"#ffffff"'
-        ),
-        html_text,
-    )
-    html_text = html_text.replace(
-        '{"responsive": true}',
-        '{"responsive": true, "scrollZoom": false}',
-    )
-    html_text = html_text.replace(
-        '"legend":{"title":{"text":"point_color"},"tracegroupgap":0,"itemsizing":"constant"}',
-        '"showlegend":false,"legend":{"title":{"text":""},"tracegroupgap":0,"itemsizing":"constant"}',
-    )
-    html_text = html_text.replace('"point_color"', '"Structural break score"')
-    html_text = html_text.replace('"point_"', '"Structural break score"')
-    html_text = html_text.replace(
-        "</head>",
-        """
-        <style>
-          html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
-          .plotly-graph-div { width: 100% !important; height: 100% !important; }
-        </style>
-        </head>
-        """,
-    )
-    map_setup_script = f"""
-    <script>
-    setTimeout(function() {{
-      var gd = document.querySelector(".plotly-graph-div");
-      if (!gd || !window.Plotly) {{
-        return;
-      }}
-      window.Plotly.relayout(gd, {{
-        "title.text": "",
-        "showlegend": false,
-        "autosize": true,
-        "height": 850,
-        "margin.l": 5,
-        "margin.r": 5,
-        "margin.t": 10,
-        "margin.b": 5,
-        "font.size": {font_size},
-        "hoverlabel.font.size": {font_size},
-        "paper_bgcolor": "#ffffff",
-        "geo.bgcolor": "#ffffff",
-        "geo.projection.type": "natural earth",
-        "geo.showland": true,
-        "geo.landcolor": "#f3f4f6",
-        "geo.showocean": true,
-        "geo.oceancolor": "#eaf2f8",
-        "geo.showlakes": true,
-        "geo.lakecolor": "#eaf2f8",
-        "geo.showcountries": true,
-        "geo.countrycolor": "#b8b8b8",
-        "geo.countrywidth": 0.7,
-        "geo.showcoastlines": true,
-        "geo.coastlinecolor": "#9ca3af",
-        "geo.coastlinewidth": 0.8
-      }});
-      window.Plotly.restyle(gd, {{
-        "marker.opacity": 0.88,
-        "marker.line.color": "#ffffff",
-        "marker.line.width": 1
-      }});
-      if (gd._context) gd._context.scrollZoom = false;
-      const resizeMap = function() {{
-        window.requestAnimationFrame(function() {{
-          window.Plotly.Plots.resize(gd);
-        }});
-      }};
-      let visibleTabLayoutApplied = false;
-      const redrawGeoProjection = function() {{
-        if (visibleTabLayoutApplied || window.innerWidth <= 0) return;
-        visibleTabLayoutApplied = true;
-        const projectionScale = gd.layout?.geo?.projection?.scale || 1;
-        window.Plotly.Plots.resize(gd);
-        window.Plotly.relayout(gd, {{
-          "geo.projection.scale": projectionScale + 0.000001
-        }}).then(function() {{
-          return window.Plotly.relayout(gd, {{
-            "geo.projection.scale": projectionScale
-          }});
-        }}).then(resizeMap);
-      }};
-      resizeMap();
-      window.addEventListener("resize", resizeMap);
-      window.addEventListener("message", function(event) {{
-        if (
-          event.data?.type === "dashboard-tab-visible" &&
-          event.data?.tab === "Structural Break Analysis"
-        ) {{
-          redrawGeoProjection();
-          window.setTimeout(redrawGeoProjection, 100);
-          window.setTimeout(redrawGeoProjection, 350);
-        }}
-      }});
-      if (window.ResizeObserver) {{
-        const mapResizeObserver = new ResizeObserver(resizeMap);
-        mapResizeObserver.observe(document.documentElement);
-        mapResizeObserver.observe(document.body);
-        mapResizeObserver.observe(gd);
-        try {{
-          if (window.frameElement) mapResizeObserver.observe(window.frameElement);
-        }} catch (error) {{
-          // The iframe viewport and body observers still handle resizing.
-        }}
-      }}
-      [100, 300, 750, 1500].forEach(function(delay) {{
-        window.setTimeout(resizeMap, delay);
-      }});
-      let lastViewportWidth = 0;
-      let lastViewportHeight = 0;
-      window.setInterval(function() {{
-        const viewportWidth = window.innerWidth;
-        const viewportHeight = window.innerHeight;
-        const renderedWidth = gd._fullLayout ? gd._fullLayout.width : 0;
-        const sizeChanged =
-          viewportWidth !== lastViewportWidth ||
-          viewportHeight !== lastViewportHeight;
-        const layoutIsStale =
-          Math.abs(renderedWidth - gd.clientWidth) > 2;
-        if (sizeChanged || layoutIsStale) resizeMap();
-        lastViewportWidth = viewportWidth;
-        lastViewportHeight = viewportHeight;
-      }}, 300);
-    }}, 0);
-    </script>
-    """
-    html_text = html_text.replace("</body>", f"{map_setup_script}</body>")
-    return html_text
-
-
 def build_enso_coeff_df_from_offline(country_pack):
     if not isinstance(country_pack, dict):
         return pd.DataFrame()
@@ -2534,6 +1903,7 @@ st.session_state.setdefault(
 inject_global_control_styles(dashboard_font_size())
 st_title("Climate-Macroeconomic Risk Explorer")
 
+from apps.modules.controls import analysis_scope, control_panel
 from apps.modules.el_nino_event import render_el_nino_event_module
 from trp.inputs import load_gvar_panel, load_stressor_probabilities, panel_csv_path
 
@@ -2550,8 +1920,8 @@ panel = load_panel(_panel_path)
 prob_df = load_probabilities(_panel_path)
 # Note: panel/prob_df are intentionally NOT restricted to DASHBOARD_COUNTRIES
 # anymore, so tabs reading `panel` directly (e.g. historical charts) work for
-# any country. Tabs that depend on precomputed pickles (Scenario Impacts,
-# Structural Break) still only have data for whichever countries were
+# any country. Tabs that depend on precomputed pickles (Scenario Impacts)
+# still only have data for whichever countries were
 # included when those pickles were last generated -- they already show an
 # info/warning message when a selected country isn't found there.
 
@@ -2565,65 +1935,46 @@ if not country_options:
     st.error("No configured dashboard countries are available in the panel.")
     st.stop()
 
-with st.container(key="analysis_scope_panel"):
-    scope_col, country_col, response_col, _ = st.columns(
-        [1.45, 1.2, 1.2, 2.15],
-        vertical_alignment="center",
-    )
-    with scope_col:
-        st.markdown(
-            """
-            <div class="analysis-scope-heading">
-                <h3>🌎 Analysis Scope</h3>
-                <span class="analysis-scope-help"
-                      title="Country and Response selections apply to all dashboard modules.&#10;&#10;Country: Primary country used as the default selection across dashboard tabs.&#10;&#10;Response: Macroeconomic response variable used for scenario charts and impact summaries."
-                      aria-label="Help for Analysis Scope, Country, and Response selections"
-                      role="img" tabindex="0">?</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with country_col:
-        country = st.selectbox(
-            "Country",
-            country_options,
-            index=default_option_index(country_options, "CHL"),
-            format_func=lambda c: "— More Countries —" if c == _MORE_COUNTRY_SEP else iso3_to_label(c),
-            key="country_select",
-            label_visibility="collapsed",
-        )
-        if country == _MORE_COUNTRY_SEP:
-            country = "CHL"
-    with response_col:
-        response_var = st.selectbox(
-            "Response",
-            [v for v in MACRO_IMPACT_VARS if v in panel.columns],
-            key="response_select",
-            label_visibility="collapsed",
-        )
+DEFAULT_COUNTRY = country_options[default_option_index(country_options, "CHL")]
 
+
+def country_selectbox(column, key, options, help_text=None):
+    """Country choice of one tab's Analysis Scope."""
+    chosen = column.selectbox(
+        "Country",
+        options,
+        index=default_option_index(options, DEFAULT_COUNTRY),
+        format_func=lambda c: "— More Countries —" if c == _MORE_COUNTRY_SEP else iso3_to_label(c),
+        key=key,
+        help=help_text,
+    )
+    return DEFAULT_COUNTRY if chosen == _MORE_COUNTRY_SEP else chosen
+
+
+# Each tab below is a fragment: a selection refreshes its own tab, not the whole dashboard.
 # ----- STREAMLIT TABS
 
 
 
 (
     tab_el_nino_event,
+    tab_cb_cpi_forecasts,
     tab_scenario,
     tab_event_study,
-    tab_structural_break,
+    tab_teleconnection,
     tab_guide,
     tab_feedback,
-) = st.tabs(
+) = st.container(key="primary_tabs").tabs(
     [
         "2026-27 El Nino Event",
+        "CB Forecasts",
         "Scenario Impacts",
         "ENSO Peak Event Study",
-        "Structural Break Analysis",
+        "Teleconnection",
         "Dashboard Guide",
         "Feedback",
     ]
 )
-install_analysis_scope_tab_observer()
 
 st.markdown("""
 <style>
@@ -2640,14 +1991,14 @@ st.markdown("""
     }
 
     /* 2. Styling the Feedback Tab specifically (2rd tab) */
-    div[data-dashboard-primary-tabs="true"] button:nth-of-type(6) {
+    .st-key-primary_tabs [role="tablist"] button:nth-of-type(7) {
         background-color: #E8F4F0 !important;
         margin-left: 10px; /* Optional: adds a small gap to separate it */
         border-radius: 6px 6px 0 0;
     }
 
     /* 3. Text color for the Feedback Tab */
-    div[data-dashboard-primary-tabs="true"] button:nth-of-type(6) p {
+    .st-key-primary_tabs [role="tablist"] button:nth-of-type(7) p {
         color: #2E7D6B !important;
         font-weight: 600;
     }
@@ -2659,12 +2010,27 @@ with tab_el_nino_event:
     render_el_nino_event_module(
         repo_root=_ROOT,
         dashboard_countries=DASHBOARD_COUNTRIES,
-        selected_country=country,
+        selected_country=DEFAULT_COUNTRY,
         country_label_func=iso3_to_label,
     )
 
 
-with tab_scenario:
+with tab_cb_cpi_forecasts:
+    render_cb_forecasts(default_country=DEFAULT_COUNTRY, country_label_func=iso3_to_label)
+
+
+@st.fragment
+def render_scenario_impacts():
+    country_col, response_col = analysis_scope(
+        "scenario",
+        "Applies to this tab.\n\nCountry: forecast path, impact summary, and the default for the multi-country comparison."
+        "\n\nResponse: macroeconomic variable shown in the forecasts and the comparison.",
+    )
+    country = country_selectbox(country_col, "scenario_country", country_options)
+    response_var = response_col.selectbox(
+        "Response", [v for v in MACRO_IMPACT_VARS if v in panel.columns], key="scenario_response",
+    )
+
     st_header("Scenario Impacts")
     render_tab_description(0)
 
@@ -2690,7 +2056,7 @@ with tab_scenario:
                 "Using the country-specific forecast approved from `analysis/diagnose/country_diag.py`."
             )
         else:
-            climate_variant_choice = st.radio(
+            climate_variant_choice = control_panel("scenario_drivers").radio(
                 "Climate drivers used for this forecast",
                 options=list(CLIMATE_VARIANT_CHOICES),
                 format_func=lambda k: CLIMATE_VARIANT_CHOICES[k]["label"],
@@ -2699,14 +2065,21 @@ with tab_scenario:
                 horizontal=True,
                 help=(
                     "Choose one of the pre-estimated external-driver specifications. Oil, "
-                    "HeatDry, and IOD use merged panel/source values; ENSO specifications "
+                    "Heat, Dry, and IOD use merged panel/source values; ENSO specifications "
                     "also include the mean/min/max ENSO scenario paths."
                 ),
             )
             climate_vars_selected = CLIMATE_VARIANT_CHOICES[climate_variant_choice]["vars"]
-        heat_var_active = next((v for v in climate_vars_selected if str(v).startswith("HeatDry")), None)
-        enso_active = "ENSO" in climate_vars_selected
-        iod_active = "IOD" in climate_vars_selected
+        heat_var_active = next((v for v in climate_vars_selected if v in HEAT_TOGGLE_VARS), None)
+        dry_var_active = next((v for v in climate_vars_selected if v in DRY_TOGGLE_VARS), None)
+        # (driver, label, counterfactual key, column stem) for the heat-type drivers in this model
+        heatdry_active = [
+            (v, CLIMATE_TOGGLE_OPTIONS.get(v, v), cf, stem)
+            for v, cf, stem in ((heat_var_active, "heat", "heat"), (dry_var_active, "dry", "dry"))
+            if v
+        ]
+        enso_active = bool({"ENSO", "ENSO_L2"} & set(climate_vars_selected))
+        iod_active = bool({"IOD", "IOD_L2"} & set(climate_vars_selected))
         climate_variant_bundle = {
             "scenarios": _select_climate_variant_scenarios(forecast_pack["bundle"], climate_vars_selected),
             "climate_variants": forecast_pack["bundle"].get("climate_variants"),
@@ -2720,7 +2093,7 @@ with tab_scenario:
                 )
             elif set(climate_vars_selected) != {"ENSO"}:
                 st.caption(
-                    f"Model refit using: {', '.join(CLIMATE_TOGGLE_OPTIONS[v] for v in climate_vars_selected)}. "
+                    f"Model refit using: {', '.join(CLIMATE_TOGGLE_OPTIONS.get(v, v) for v in climate_vars_selected)}. "
                     "This is a separately-estimated model, not a filter on the default ENSO forecast."
                 )
 
@@ -2801,11 +2174,10 @@ with tab_scenario:
                     "model-implied macroeconomic impact of IOD."
                 )
 
-        if heat_var_active:
-            heat_label = CLIMATE_TOGGLE_OPTIONS[heat_var_active]
+        for _hv, heat_label, _cf, _stem in heatdry_active:
             fig_heat = plot_selected_country_forecast(
                 selected_df, response_var, iso3_to_label(country),
-                counterfactual="heat", heat_label=heat_label,
+                counterfactual=_cf, heat_label=heat_label,
             )
             if fig_heat is None:
                 st.info(f"Forecast pickle does not contain a {heat_label} counterfactual for this selection.")
@@ -2841,7 +2213,7 @@ with tab_scenario:
                 st.markdown(f"**{iso3_to_label(c)}**")
                 if not c_cum.empty:
                     r = c_cum.iloc[0]
-                    n_metrics = int(enso_active) + int(iod_active) + int(bool(heat_var_active))
+                    n_metrics = int(enso_active) + int(iod_active) + len(heatdry_active)
                     metric_cols = st.columns(n_metrics) if n_metrics > 1 else [st.container()]
                     metric_i = 0
                     if enso_active:
@@ -2862,15 +2234,15 @@ with tab_scenario:
                                 help="Cumulative forecast difference between the IOD scenario and a no-IOD-impact baseline, shown in percentage points.",
                             )
                         metric_i += 1
-                    if heat_var_active:
-                        heat_label = CLIMATE_TOGGLE_OPTIONS[heat_var_active]
+                    for _hv, heat_label, _cf, _stem in heatdry_active:
                         with metric_cols[metric_i]:
                             st.metric(
                                 f"{response_var}: Cumulative impact relative to a no-{heat_label} baseline",
-                                f"{r['cumulative_heat_mean']:+.2f} p.p.",
-                                delta=f"{r['cumulative_heat_min']:+.2f} to {r['cumulative_heat_max']:+.2f} p.p.",
+                                f"{r[f'cumulative_{_stem}_mean']:+.2f} p.p.",
+                                delta=f"{r[f'cumulative_{_stem}_min']:+.2f} to {r[f'cumulative_{_stem}_max']:+.2f} p.p.",
                                 help=f"Cumulative forecast difference between the {heat_label} scenario and a no-{heat_label}-impact baseline, shown in percentage points.",
                             )
+                        metric_i += 1
                 show_tbl = c_quarters.copy()
                 show_tbl["quarter"] = show_tbl["quarter"].dt.to_period("Q").astype(str)
                 if "period_type" in show_tbl.columns:
@@ -2913,13 +2285,12 @@ with tab_scenario:
                         f"{response_var} (mean vs no IOD)",
                         f"{response_var} (max vs no IOD)",
                     ]
-                if heat_var_active:
-                    heat_label = CLIMATE_TOGGLE_OPTIONS[heat_var_active]
+                for _hv, heat_label, _cf, _stem in heatdry_active:
                     rename_map.update(
                         {
-                            "impact_heat_min": f"{response_var} (min vs no {heat_label})",
-                            "impact_heat_mean": f"{response_var} (mean vs no {heat_label})",
-                            "impact_heat_max": f"{response_var} (max vs no {heat_label})",
+                            f"impact_{_stem}_min": f"{response_var} (min vs no {heat_label})",
+                            f"impact_{_stem}_mean": f"{response_var} (mean vs no {heat_label})",
+                            f"impact_{_stem}_max": f"{response_var} (max vs no {heat_label})",
                         }
                     )
                     show_cols += [
@@ -2948,7 +2319,7 @@ with tab_scenario:
                 ] or [country]
 
         st_subheader("Multi-country comparison and climate impact maps")
-        scenario_countries = st.multiselect(
+        scenario_countries = control_panel("scenario_countries").multiselect(
             "Countries",
             options=country_options,
             format_func=iso3_to_label,
@@ -2994,17 +2365,16 @@ with tab_scenario:
                     "quarterly_max_col": "impact_iod_max",
                 }
             )
-        if heat_var_active:
-            heat_label = CLIMATE_TOGGLE_OPTIONS[heat_var_active]
+        for _hv, heat_label, _cf, _stem in heatdry_active:
             map_specs.append(
                 {
                     "label": heat_label,
-                    "mean_col": "cumulative_heat_mean",
-                    "min_col": "cumulative_heat_min",
-                    "max_col": "cumulative_heat_max",
-                    "quarterly_mean_col": "impact_heat_mean",
-                    "quarterly_min_col": "impact_heat_min",
-                    "quarterly_max_col": "impact_heat_max",
+                    "mean_col": f"cumulative_{_stem}_mean",
+                    "min_col": f"cumulative_{_stem}_min",
+                    "max_col": f"cumulative_{_stem}_max",
+                    "quarterly_mean_col": f"impact_{_stem}_mean",
+                    "quarterly_min_col": f"impact_{_stem}_min",
+                    "quarterly_max_col": f"impact_{_stem}_max",
                 }
             )
         if not map_specs:
@@ -3043,7 +2413,8 @@ with tab_scenario:
                     "cumulative": cumulative_summary,
                 }
 
-            map_mode = st.selectbox(
+            map_controls = control_panel("scenario_map")
+            map_mode = map_controls.columns([1.2, 3])[0].selectbox(
                 "Map aggregation",
                 options=["Cumulative", "Quarterly"],
                 key="scenario_map_aggregation",
@@ -3056,8 +2427,8 @@ with tab_scenario:
                 )
                 if current_quarter not in quarter_options:
                     st.session_state["scenario_map_quarter"] = quarter_options[0]
-                st.markdown("Forecast quarter")
-                previous_q, quarter_slider, next_q = st.columns([0.5, 5, 0.5], gap="small")
+                map_controls.markdown("**Forecast quarter**")
+                previous_q, quarter_slider, next_q = map_controls.columns([0.5, 5, 0.5], gap="small")
                 with previous_q:
                     st.button(
                         "←",
@@ -3151,7 +2522,28 @@ with tab_scenario:
                     )
 
 
-with tab_event_study:
+with tab_scenario:
+    render_scenario_impacts()
+
+
+@st.fragment
+def render_event_study():
+    country_col, reference_col = analysis_scope(
+        "event_study",
+        "Applies to the event study below.\n\nCountry: country whose responses are shown."
+        "\n\nReference quarter: zero-change point. The plots start from this quarter; t=0 is the ENSO peak.",
+    )
+    event_country = country_selectbox(
+        country_col, "event_country", [c for c in country_options if c != _MORE_COUNTRY_SEP]
+    )
+    reference_relative_quarter = reference_col.selectbox(
+        "Reference quarter",
+        options=[-2, -1, 0],
+        index=2,
+        format_func=lambda q: f"t={q}",
+        key="event_reference_quarter",
+    )
+
     st_header("ENSO Peak Event Study")
     render_tab_description(1)
     st.caption(
@@ -3159,32 +2551,6 @@ with tab_event_study:
         "indicator changes relative to the selected reference quarter. Estimated ENSO Effects "
         "show the model-estimated impact of ENSO from the selected reference quarter onward."
     )
-
-    event_country_options = [
-        option for option in country_options if option != _MORE_COUNTRY_SEP
-    ]
-    if st.session_state.get("_event_country_scope") != country:
-        st.session_state["event_country"] = country
-        st.session_state["_event_country_scope"] = country
-
-    event_cols = st.columns([1, 1.2, 3.8])
-    with event_cols[0]:
-        event_country = st.selectbox(
-            "Country",
-            event_country_options,
-            format_func=iso3_to_label,
-            key="event_country",
-            help="Defaults to the country selected in Analysis Scope. You may change it locally until the Analysis Scope country changes again.",
-        )
-    with event_cols[1]:
-        reference_relative_quarter = st.selectbox(
-            "Reference quarter",
-            options=[-2, -1, 0],
-            index=2,
-            format_func=lambda q: f"t={q}",
-            key="event_reference_quarter",
-            help="Quarter used as the zero-change reference point. The event-study plots start from this quarter.",
-        )
     st.session_state.pop("event_mode", None)
 
     event_forecast_pack = load_forecast_bundle(forecast_pickle_state())
@@ -3208,7 +2574,7 @@ with tab_event_study:
         .format(precision=2, na_rep="—")
     )
     peak_options = peak_table["ENSO peak quarter"].tolist()
-    selected_peaks = st.multiselect(
+    selected_peaks = control_panel("event_peaks").multiselect(
         "Events to plot",
         options=peak_options,
         default=peak_options,
@@ -3313,6 +2679,11 @@ with tab_event_study:
         render_event_mode_plot("Observed Responses")
         render_event_mode_plot("Estimated ENSO Effects")
 
+
+with tab_event_study:
+    with st.container():          # the Analysis Scope stays visible only over the section it applies to
+        render_event_study()
+
     st.divider()
     st_header("Climate Vulnerability Analysis")
     st.caption(
@@ -3408,466 +2779,10 @@ with tab_event_study:
             )
 
 
-with tab_structural_break:
-    st_header("Structural Break Analysis")
-    render_tab_description(2)
-    st.markdown(
-        "A set of analyses generated from Kalman filter / EM outputs, "
-        "with optional LLM (Gemini) structural-break overlays."
-    )
+with tab_teleconnection:
+    st_header("Teleconnection")
+    render_teleconnection()
 
-    wb_top4_df = load_wb_top4()
-    gemini_df = load_gemini_outputs()
-    pipeline_pack = load_pipeline_break_scores()
-    break_score_df = pipeline_pack["break_score_df"]
-    composite_break_df = pipeline_pack["composite_break_df"]
-    score_year_df = pipeline_pack["score_year_df"]
-    llm_from_pickle_df = pipeline_pack["llm_df"]
-    offline_per_country = pipeline_pack["offline_per_country"]
-    offline_refit_per_country = pipeline_pack["offline_refit_per_country"]
-    llm_overlay_df = llm_from_pickle_df if not llm_from_pickle_df.empty else gemini_df
-    if not llm_overlay_df.empty:
-        llm_overlay_df = llm_overlay_df.copy()
-        if "country" in llm_overlay_df.columns:
-            llm_overlay_df["country"] = llm_overlay_df["country"].astype(str).str.strip()
-            llm_overlay_df["iso3"] = llm_overlay_df["country"].map(country_to_iso3)
-        if "break_year" in llm_overlay_df.columns:
-            llm_overlay_df["year"] = pd.to_numeric(llm_overlay_df["break_year"], errors="coerce")
-        if "break_supported" not in llm_overlay_df.columns and "raw_output" in llm_overlay_df.columns:
-            llm_overlay_df["break_supported"] = pd.to_numeric(
-                llm_overlay_df["raw_output"].map(lambda x: _extract_field(x, "break_supported")),
-                errors="coerce",
-            )
-        if "confidence" not in llm_overlay_df.columns and "raw_output" in llm_overlay_df.columns:
-            llm_overlay_df["confidence"] = pd.to_numeric(
-                llm_overlay_df["raw_output"].map(lambda x: _extract_field(x, "confidence")),
-                errors="coerce",
-            )
-        if "break_type" not in llm_overlay_df.columns and "raw_output" in llm_overlay_df.columns:
-            llm_overlay_df["break_type"] = llm_overlay_df["raw_output"].map(
-                lambda x: _extract_field(x, "break_type")
-            )
-        if "summary" not in llm_overlay_df.columns and "raw_output" in llm_overlay_df.columns:
-            llm_overlay_df["summary"] = llm_overlay_df["raw_output"].map(lambda x: _extract_field(x, "summary"))
-        if "llm_joint_score" not in llm_overlay_df.columns:
-            llm_overlay_df["llm_joint_score"] = (
-                pd.to_numeric(llm_overlay_df.get("break_supported"), errors="coerce").fillna(0)
-                * pd.to_numeric(llm_overlay_df.get("confidence"), errors="coerce").fillna(0)
-            )
-
-        # Sentinel cleanup for UI / overlays: -99 -> 0; status "error" -> None
-        if "break_supported" in llm_overlay_df.columns:
-            _bs = pd.to_numeric(llm_overlay_df["break_supported"], errors="coerce")
-            llm_overlay_df["break_supported"] = np.where(_bs == -99, 0.0, _bs)
-        if "status" in llm_overlay_df.columns:
-            _st = llm_overlay_df["status"].astype(str).str.strip().str.lower()
-            llm_overlay_df["status"] = llm_overlay_df["status"].mask(_st == "error", None)
-        if "confidence" in llm_overlay_df.columns:
-            llm_overlay_df["llm_joint_score"] = (
-                pd.to_numeric(llm_overlay_df["break_supported"], errors="coerce").fillna(0)
-                * pd.to_numeric(llm_overlay_df["confidence"], errors="coerce").fillna(0)
-            )
-
-    if not pipeline_pack["path"]:
-        st.info(
-            "No pipeline pickle found. Structural-break score panel will use Gemini-derived yearly scores. "
-            "If you generate `gvar_pipeline_results.pkl`, richer quarterly scores will be shown automatically."
-        )
-
-    available_iso = set()
-    if "country" in break_score_df:
-        available_iso |= set(break_score_df["country"].dropna().astype(str))
-    if "country" in composite_break_df:
-        available_iso |= set(composite_break_df["country"].dropna().astype(str))
-    if "iso3" in gemini_df:
-        available_iso |= set(gemini_df["iso3"].dropna().astype(str))
-    if "iso3" in llm_overlay_df:
-        available_iso |= set(llm_overlay_df["iso3"].dropna().astype(str))
-    available_iso |= set(offline_per_country.keys())
-    if "country" in wb_top4_df:
-        available_iso |= set(wb_top4_df["country"].map(country_to_iso3).dropna().astype(str))
-
-    available_iso = [x for x in DASHBOARD_COUNTRIES if x in available_iso]
-    selected_structural_countries = [
-        iso3
-        for iso3 in st.session_state.get("sb_countries", [])
-        if iso3 in available_iso
-    ]
-    if country in available_iso and country not in selected_structural_countries:
-        selected_structural_countries.insert(0, country)
-    if not selected_structural_countries and available_iso:
-        selected_structural_countries = available_iso[:3]
-    st.session_state["sb_countries"] = selected_structural_countries
-
-    sb_countries = st.multiselect(
-        "Select countries (multi-select)",
-        options=available_iso,
-        format_func=iso3_to_label,
-        key="sb_countries",
-        help=(
-            "The Analysis Scope country is included automatically. Add or remove "
-            "other countries to control the structural-break panels."
-        ),
-    )
-    if country not in available_iso:
-        st.info(
-            f"No structural-break artifacts are available for {iso3_to_label(country)}."
-        )
-    def _model_break_scores_from_offline(iso3):
-        d = offline_per_country.get(iso3)
-        if not isinstance(d, dict):
-            return pd.DataFrame()
-        quarters = pd.to_datetime(d.get("diag_quarters", []), errors="coerce")
-        if len(quarters) == 0:
-            return pd.DataFrame()
-        out = pd.DataFrame({"quarter": quarters})
-        for col in ["innovation_score", "coefficient_change", "filter_smoother_gap"]:
-            vals = np.asarray(d.get(col, []), dtype=float)
-            if len(vals) == len(out):
-                out[col] = vals
-        score_cols_here = [
-            c
-            for c in ["innovation_score", "coefficient_change", "filter_smoother_gap"]
-            if c in out.columns
-        ]
-        if not score_cols_here:
-            return pd.DataFrame()
-        out["year"] = out["quarter"].dt.year
-        return out.dropna(subset=["quarter"]).sort_values("quarter")
-
-    def _model_break_years(df_sc):
-        score_cols_here = [
-            c
-            for c in ["innovation_score", "coefficient_change", "filter_smoother_gap"]
-            if c in df_sc.columns
-        ]
-        if not score_cols_here:
-            return []
-        tmp = df_sc[["year"] + score_cols_here].copy()
-        for col in score_cols_here:
-            x = pd.to_numeric(tmp[col], errors="coerce")
-            sd = x.std(skipna=True)
-            tmp[f"z_{col}"] = 0.0 if not np.isfinite(sd) or sd < 1e-12 else (x - x.mean(skipna=True)) / sd
-        z_cols = [f"z_{c}" for c in score_cols_here]
-        tmp["model_composite_score"] = tmp[z_cols].mean(axis=1)
-        yearly = (
-            tmp.dropna(subset=["year", "model_composite_score"])
-            .groupby("year", as_index=False)["model_composite_score"]
-            .max()
-            .sort_values("year")
-            .reset_index(drop=True)
-        )
-        if yearly.empty:
-            return []
-        prev_score = yearly["model_composite_score"].shift(1)
-        next_score = yearly["model_composite_score"].shift(-1)
-        peaks = yearly[
-            (yearly["model_composite_score"] > prev_score)
-            & (yearly["model_composite_score"] > next_score)
-        ].copy()
-        if peaks.empty:
-            peaks = yearly.copy()
-        return sorted(peaks.nlargest(4, "model_composite_score")["year"].astype(int).tolist())
-
-    def _country_break_scores(iso3):
-        offline_scores = _model_break_scores_from_offline(iso3)
-        if not offline_scores.empty:
-            return offline_scores, "quarterly"
-        if not composite_break_df.empty and "country" in composite_break_df:
-            cdf = composite_break_df[composite_break_df["country"] == iso3].copy()
-            if not cdf.empty:
-                if "quarter" in cdf:
-                    cdf["quarter"] = pd.to_datetime(cdf["quarter"], errors="coerce")
-                return cdf, "quarterly"
-        if not break_score_df.empty and "country" in break_score_df:
-            bdf = break_score_df[break_score_df["country"] == iso3].copy()
-            if not bdf.empty:
-                if "quarter" in bdf:
-                    bdf["quarter"] = pd.to_datetime(bdf["quarter"], errors="coerce")
-                return bdf, "quarterly"
-        return pd.DataFrame(), "none"
-
-    st_subheader("1) World Bank document information")
-    if wb_top4_df.empty:
-        st.warning("`structural_break/wb_top4.csv` not found or empty.")
-    else:
-        wb_use = wb_top4_df.copy()
-        wb_use["iso3"] = wb_use["country"].map(country_to_iso3)
-        wb_use = wb_use[wb_use["iso3"].isin(sb_countries)] if sb_countries else wb_use.iloc[0:0]
-        if wb_use.empty:
-            st.info("No WB Top4 records for selected countries.")
-        else:
-            for iso3 in sb_countries:
-                cdf = wb_use[wb_use["iso3"] == iso3].copy()
-                if cdf.empty:
-                    continue
-                st.markdown(f"**{iso3_to_label(iso3)}**")
-                years = sorted([int(y) for y in cdf["year"].dropna().unique()])
-                if not years:
-                    st.caption("No valid years in WB records.")
-                    continue
-                y_pick = st.selectbox(
-                    f"Year ({iso3_to_label(iso3)})",
-                    options=years,
-                    key=f"wb_year_{iso3}",
-                    help=HELP_TEXT["wb_year"],
-                )
-                ydf = (
-                    cdf[cdf["year"] == y_pick]
-                    .sort_values("positive_score", ascending=False)
-                    .head(4)
-                )
-                doc_tabs = st.tabs([f"Doc {i}" for i in range(1, len(ydf) + 1)])
-                for i, (_, row) in enumerate(ydf.iterrows()):
-                    with doc_tabs[i]:
-                        positive_hits_val = row.get("positive_hits", None)
-                        if pd.isna(positive_hits_val):
-                            positive_hits_val = "None"
-                        st.markdown(f"**Country**: {row.get('country', '')}")
-                        st.markdown(f"**Year**: {int(row.get('year')) if pd.notna(row.get('year')) else ''}")
-                        st.markdown(f"**Title**: {row.get('display_title', '')}")
-                        st.markdown(f"**Positive score**: {row.get('positive_score', '')}")
-                        st.markdown(f"**Positive hits**: {positive_hits_val}")
-                        st.markdown("**Abstract**")
-                        st.write(str(row.get("abstract_text", "")))
-
-    st_subheader("2) Documentary evidence and AI-assisted interpretation")
-    if llm_overlay_df.empty:
-        st.warning("No Gemini / LLM output table in pickle or under `structural_break/gemini output/`.")
-    else:
-        for iso3 in sb_countries:
-            gdf = llm_overlay_df[llm_overlay_df["iso3"] == iso3].copy().sort_values("year")
-            if gdf.empty:
-                continue
-            if "break_type" in gdf.columns:
-                gdf["break_type"] = gdf["break_type"].replace(
-                    to_replace=[-99, "-99", "-99.0"],
-                    value="--",
-                )
-                gdf["break_type"] = (
-                    gdf["break_type"]
-                    .astype(str)
-                    .str.replace("_", " ", regex=False)
-                    .str.title()
-                    .replace({"Nan": "--", "None": "--"})
-                )
-            if "break_supported" in gdf.columns:
-                supported_num = pd.to_numeric(gdf["break_supported"], errors="coerce")
-                gdf["break_supported"] = np.where(
-                    supported_num == 1,
-                    "Yes",
-                    np.where(supported_num == 0, "No", gdf["break_supported"]),
-                )
-            st.markdown(f"**{iso3_to_label(iso3)}**")
-            show_cols = [
-                c
-                for c in [
-                    "country",
-                    "year",
-                    "status",
-                    "break_supported",
-                    "confidence",
-                    "break_type",
-                    "summary",
-                ]
-                if c in gdf.columns
-            ]
-            gdf_display = gdf[show_cols].rename(
-                columns={
-                    "country": "Country",
-                    "year": "Year",
-                    "status": "Processing Status",
-                    "break_supported": "Break Supported",
-                    "confidence": "Confidence (1-5)",
-                    "break_type": "Break Category",
-                    "summary": "Evidence Summary",
-                }
-            )
-            if "Country" in gdf_display.columns:
-                gdf_display["Country"] = gdf_display["Country"].map(
-                    lambda x: iso3_to_label(country_to_iso3(x) or str(x))
-                )
-            st.table(
-                gdf_display
-                .style.hide(axis="index")
-                .format(precision=2, na_rep="—")
-            )
-
-    st_subheader("2.1) Observed impact vs model surprise overlap")
-    st.caption(
-        "Observed impact uses percentile-ranked macro changes. Model surprise uses the existing "
-        "pickle break diagnostics, preferring composite score and falling back to innovation score. "
-        "Both are forward-averaged over at most two years."
-    )
-    render_break_shading_legend()
-    impact_horizon_q = st.slider(
-        "Impact persistence window (quarters)",
-        min_value=1,
-        max_value=8,
-        value=8,
-        step=1,
-        key="sb_impact_horizon_q",
-        help=HELP_TEXT["impact_window"],
-    )
-
-    for iso3 in sb_countries:
-        df_sc, _ = _country_break_scores(iso3)
-        raw_yearly = build_raw_macro_impact_yearly(
-            panel=panel,
-            iso3=iso3,
-            horizon_q=impact_horizon_q,
-            macro_vars=MACRO_IMPACT_VARS,
-        )
-        surprise_yearly = build_model_surprise_yearly(
-            df_sc=df_sc,
-            horizon_q=impact_horizon_q,
-        )
-        info_years = build_break_evidence_years(llm_overlay_df, iso3)
-        climate_years = build_climate_related_break_years(llm_overlay_df, iso3)
-
-        st.markdown(f"**{iso3_to_label(iso3)}**")
-        if raw_yearly.empty and surprise_yearly.empty:
-            st.info("No observed-impact or model-surprise yearly data available.")
-            continue
-
-        fig_overlap, raw_top, surprise_top = plot_impact_overlap(
-            raw_yearly=raw_yearly,
-            surprise_yearly=surprise_yearly,
-            info_years=info_years,
-            climate_years=climate_years,
-            iso3=iso3,
-        )
-        render_plotly_chart(fig_overlap, width="stretch")
-
-        years_to_show = sorted(set(raw_top) | set(surprise_top) | set(info_years))
-        if years_to_show:
-            summary_df = pd.DataFrame({"year": years_to_show})
-            summary_df["top5_observed_impact"] = summary_df["year"].isin(raw_top)
-            summary_df["top5_model_surprise"] = summary_df["year"].isin(surprise_top)
-            summary_df["documented_break"] = summary_df["year"].isin(info_years)
-            if not raw_yearly.empty:
-                summary_df["observed_impact_score"] = summary_df["year"].map(
-                    raw_yearly.set_index("year")["raw_impact_score"]
-                )
-            if not surprise_yearly.empty:
-                summary_df["model_surprise_score"] = summary_df["year"].map(
-                    surprise_yearly.set_index("year")["model_surprise_score"]
-                )
-            summary_df = summary_df.rename(
-                columns={
-                    "year": "Year",
-                    "top5_observed_impact": "Top-5 Impact Year",
-                    "top5_model_surprise": "Top-5 Surprise Year",
-                    "documented_break": "Documented Break Year",
-                    "observed_impact_score": "Observed Impact Score",
-                    "model_surprise_score": "Model Surprise Score",
-                }
-            )
-            st.table(
-                summary_df
-                .style.hide(axis="index")
-                .format(precision=3, na_rep="—")
-            )
-
-    # st_subheader("3.2) ENSO coefficients after drop-year refit")
-    # if not offline_refit_per_country:
-    #     st.info(
-    #         "No drop-year refit results found in the pipeline pickle. "
-    #         "This comparison appears when `offline_plot_data.refit.per_country` is available."
-    #     )
-    # else:
-    #     for iso3 in sb_countries:
-    #         df_sc, _ = _country_break_scores(iso3)
-    #         raw_yearly = build_raw_macro_impact_yearly(
-    #             panel=panel,
-    #             iso3=iso3,
-    #             horizon_q=impact_horizon_q,
-    #             macro_vars=MACRO_IMPACT_VARS,
-    #         )
-    #         surprise_yearly = build_model_surprise_yearly(
-    #             df_sc=df_sc,
-    #             horizon_q=impact_horizon_q,
-    #         )
-    #         info_years = build_break_evidence_years(llm_overlay_df, iso3)
-    #         raw_top = (
-    #             raw_yearly.nlargest(5, "raw_impact_score")["year"].astype(int).tolist()
-    #             if not raw_yearly.empty
-    #             else []
-    #         )
-    #         surprise_top = (
-    #             surprise_yearly.nlargest(5, "model_surprise_score")["year"].astype(int).tolist()
-    #             if not surprise_yearly.empty
-    #             else []
-    #         )
-    #         drop_years = sorted(set(info_years) & (set(raw_top) | set(surprise_top)))
-
-    #         base_enso = build_enso_coeff_df_from_offline(offline_per_country.get(iso3))
-    #         refit_enso = build_enso_coeff_df_from_offline(offline_refit_per_country.get(iso3))
-    #         if base_enso.empty and refit_enso.empty:
-    #             continue
-
-    #         st.markdown(f"**{iso3_to_label(iso3)}**")
-    #         st.caption(
-    #             "Drop-year rule: information break year AND top-5 in raw impact or model surprise. "
-    #             f"Selected years: {', '.join(map(str, drop_years)) if drop_years else 'None'}."
-    #         )
-    #         if not base_enso.empty:
-    #             fig_base_enso = px.line(
-    #                 base_enso.melt(id_vars=["quarter"], var_name="series", value_name="value"),
-    #                 x="quarter",
-    #                 y="value",
-    #                 color="series",
-    #                 title=f"{iso3}: Original ENSO coefficients",
-    #             )
-    #             st.plotly_chart(fig_base_enso, width="stretch")
-    #         if not refit_enso.empty:
-    #             fig_refit_enso = px.line(
-    #                 refit_enso.melt(id_vars=["quarter"], var_name="series", value_name="value"),
-    #                 x="quarter",
-    #                 y="value",
-    #                 color="series",
-    #                 title=f"{iso3}: Drop-year refit ENSO coefficients",
-    #             )
-    #             st.plotly_chart(fig_refit_enso, width="stretch")
-
-    st_subheader("3) Global structural-break map by year")
-    st.caption(
-        "This map shows candidate structural-break locations for the selected year. Dot size reflects "
-        "the strength of the break signal. Colors distinguish general structural breaks from potential "
-        "climate-related structural breaks."
-    )
-    map_files = sorted(PREGENERATED_MAP_DIR.glob("map_*.html"))
-    year_to_file = {}
-    for f in map_files:
-        m = re.match(r"map_(\d{4})\.html$", f.name)
-        if m:
-            year_to_file[int(m.group(1))] = f
-    map_year_options = sorted(year_to_file.keys())
-
-    if not map_year_options:
-        st.warning(f"No pre-generated map files found in `{PREGENERATED_MAP_DIR}`.")
-    else:
-        st.caption("Using pre-generated map HTML files (no country filtering).")
-        map_year = st.selectbox(
-            "Map year",
-            options=map_year_options,
-            key="sb_map_year",
-            help=HELP_TEXT["map_year"],
-        )
-        map_path = year_to_file.get(map_year)
-        if map_path is None or not map_path.exists():
-            st.warning(f"Map file not found for year {map_year}.")
-        else:
-            render_map_color_legend()
-            try:
-                html_text = prepare_structural_break_map_html(
-                    map_path.read_text(encoding="utf-8"),
-                    plot_font_size(),
-                )
-                with st.container(key="structural_break_map_frame"):
-                    components.html(html_text, height=875)
-            except Exception as e:
-                st.error(f"Failed to load map HTML: {e}")
 
 with tab_guide:
     st_header("Dashboard Guide")
@@ -3904,9 +2819,8 @@ with tab_guide:
         """
         This dashboard explores how El Niño-Southern Oscillation (ENSO) conditions may influence
         macroeconomic outcomes across twelve climate-sensitive countries. It combines historical
-        data, climate-risk indicators, dynamic forecasting models, event studies, and structural-break
-        analysis to help users understand both short-term risks and longer-term changes in
-        climate-economy relationships.
+        data, climate-risk indicators, dynamic forecasting models, and event studies to help
+        users understand climate-related macroeconomic risks.
         """
     )
 
@@ -3922,9 +2836,9 @@ with tab_guide:
             "indicators behaved around major El Niño events.",
         ),
         (
-            "Structural Break Analysis",
-            "Investigate whether relationships between climate and economic outcomes have changed over "
-            "time because of policy reforms, economic transitions, or external shocks.",
+            "Teleconnection",
+            "See which countries respond to ENSO in a similar way, and whether their central banks also "
+            "make similar inflation forecast errors.",
         ),
     ]
 
@@ -3966,23 +2880,6 @@ with tab_guide:
             "how countries responded during previous ENSO episodes and whether current projections are "
             "consistent with historical experience.",
             "What happened during past major ENSO events?",
-        ),
-        (
-            "Tab 3: Structural Break Analysis",
-            "This tab evaluates whether climate-economy relationships have changed over time. Structural "
-            "breaks may arise from policy reforms, economic transitions, technological change, trade "
-            "shifts, financial crises, or other major events.",
-            [
-                "Time-varying Kalman filter coefficients",
-                "Structural-break scores",
-                "Estimated ENSO sensitivities through time",
-                "Supporting World Bank documents",
-                "Gemini-generated summaries of potential break drivers",
-            ],
-            "Changes in model coefficients may indicate that historical climate responses are no longer "
-            "stable. Structural-break information can help users identify periods when climate-economic "
-            "relationships strengthened, weakened, or changed direction.",
-            "Can historical climate-economy relationships be assumed to remain valid today?",
         ),
     ]
 

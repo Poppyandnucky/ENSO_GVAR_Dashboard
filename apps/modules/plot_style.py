@@ -36,7 +36,7 @@ def apply_plot_fonts(fig: go.Figure) -> go.Figure:
     size = plot_font_size()
     fig.update_layout(
         font=dict(size=size),
-        title=dict(font=dict(size=size + 2)),
+        title=dict(text=fig.layout.title.text or "", font=dict(size=size + 2)),   # no text would show "undefined"
         legend=dict(
             font=dict(size=size),
             title=dict(font=dict(size=size)),
