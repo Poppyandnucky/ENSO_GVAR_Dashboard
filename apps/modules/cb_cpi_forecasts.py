@@ -6,8 +6,8 @@ CPI_YoY), and a checkbox that overlays the Kalman-filter forecast made at the sa
 (dashed; forecast path only, no in-sample history). KF forecasts: pseudo real-time vintages of each
 country's approved model (generate_kf_cpi_realtime_vintages.py -> workbook sheet "KF Forecasts").
 Dec 13 2026: CPI/GDP switch. GDP (COL, THA, MEX, IND) comes from GDP_dashboard_data.xlsx
-(preprocess_gdp_dashboard_data.py); no KF vintages for GDP. Climate-corrected forecasts (COL and
-THA GDP) below the chart: cb_correction.py.
+(preprocess_gdp_dashboard_data.py); no KF vintages for GDP. Climate-corrected forecasts (CPI: all
+countries; GDP: COL and THA) below the chart: cb_correction.py.
 """
 
 from __future__ import annotations
