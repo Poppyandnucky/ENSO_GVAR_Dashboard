@@ -112,8 +112,8 @@ NEUTRAL_COLOR = np.array([247, 247, 247])
 POSITIVE_COLOR = np.array([178, 24, 43])
 COLOR_ALPHA = 205
 ERA5_PRODUCTS = {
-    "Heat": "temp_era5.csv",
-    "Moisture": "precipitation_era5.csv",
+    "Heat": "temp_era5.npz",                  # packed from the CSVs by analysis/pack_era5_grids.py
+    "Moisture": "precipitation_era5.npz",
 }
 
 
@@ -370,20 +370,9 @@ def _load_enso_peak_events(panel_path: str, panel_mtime: float) -> pd.DataFrame:
 @st.cache_data(show_spinner=False)
 def _era5_year_bounds(path: str, path_mtime: float) -> tuple[int, int]:
     del path_mtime
-    source = Path(path)
-    with source.open("rb") as handle:
-        header = handle.readline()
-        first = handle.readline().decode("utf-8").strip()
-        handle.seek(0, 2)
-        position = handle.tell() - 2
-        while position > len(header):
-            handle.seek(position)
-            if handle.read(1) == b"\n":
-                break
-            position -= 1
-        handle.seek(position + 1)
-        last = handle.readline().decode("utf-8").strip()
-    return int(first.split(",")[2]), int(last.split(",")[2])
+    with np.load(path) as grid:
+        years = grid["years"]
+    return int(years[0]), int(years[-1])
 
 
 @st.cache_data(show_spinner=False, max_entries=6)
@@ -393,27 +382,19 @@ def _load_era5_month_stack(
     month: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     del path_mtime
-    header = pd.read_csv(path, nrows=0)
-    month_column = next(
-        (column for column in header.columns if str(column).strip() == str(month)),
-        None,
-    )
-    if month_column is None:
-        raise ValueError(f"Month {month} was not found in {path}")
-    frame = pd.read_csv(path, usecols=["lat", "lon", "year", month_column])
-    frame = frame.rename(columns={month_column: "value"})
-    for column in ["lat", "lon", "year", "value"]:
-        frame[column] = pd.to_numeric(frame[column], errors="coerce")
-    frame = frame.dropna(subset=["lat", "lon", "year"])
-    years = frame["year"].drop_duplicates().astype(int).to_numpy()
-    counts = frame.groupby("year", sort=False).size().to_numpy()
-    if not len(years) or len(set(counts.tolist())) != 1:
-        raise ValueError(f"ERA5 grid is not rectangular by year: {path}")
-    cells = int(counts[0])
-    values = frame["value"].to_numpy(float).reshape(len(years), cells)
-    latitudes = frame["lat"].to_numpy(float)[:cells]
-    longitudes = frame["lon"].to_numpy(float)[:cells]
+    with np.load(path) as grid:
+        stored = grid[f"m{month}"]
+        values = np.where(stored == grid["missing"], np.nan, stored * float(grid["step"]))
+        years, latitudes, longitudes = grid["years"], grid["lat"], grid["lon"]
     return years, latitudes, longitudes, values
+
+
+def _era5_prior_mean(path: str, month: int, year: int, years: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Average of the same month in all years before `year`, from 1990 (the file keeps the early years as one mean)."""
+    with np.load(path) as grid:
+        count, early = int(grid["prior_years"]), grid[f"prior{month}"] * float(grid["step"])
+    shown = values[years < year]
+    return (early * count + np.nansum(shown, axis=0)) / (count + np.isfinite(shown).sum(axis=0))
 
 
 def _era5_month_points(
@@ -430,11 +411,7 @@ def _era5_month_points(
         return pd.DataFrame(columns=["lat", "lon", "join_lon", "plot_lon", "value"])
     selected = values[matches[0]].copy()
     if relative:
-        history = values[years < year]
-        if not len(history):
-            selected[:] = np.nan
-        else:
-            selected = selected - np.nanmean(history, axis=0)
+        selected = selected - _era5_prior_mean(str(path), month, year, years, values)
     points = pd.DataFrame({"lat": latitudes, "lon": longitudes, "value": selected})
     points["join_lon"] = points["lon"] % 360
     points["plot_lon"] = _display_lon(points["lon"])
@@ -445,10 +422,7 @@ def _era5_baseline_points(path: Path, year: int, month: int) -> pd.DataFrame:
     years, latitudes, longitudes, values = _load_era5_month_stack(
         str(path), _file_mtime(path), month
     )
-    history = values[years < year]
-    if not len(history):
-        return pd.DataFrame(columns=["lat", "join_lon", "baseline"])
-    baseline = np.nanmean(history, axis=0)
+    baseline = _era5_prior_mean(str(path), month, year, years, values)
     return pd.DataFrame(
         {
             "lat": latitudes,
@@ -487,14 +461,9 @@ def _era5_color_limit(
     relative: bool,
 ) -> float:
     years, _, _, values = _load_era5_month_stack(path, path_mtime, month)
-    del years
     if not relative:
         return _symmetric_color_limit(pd.Series(values.reshape(-1)))
-    differences = []
-    for index in range(1, len(values)):
-        differences.append(values[index] - np.nanmean(values[:index], axis=0))
-    if not differences:
-        return 1.0
+    differences = [row - _era5_prior_mean(path, month, year, years, values) for year, row in zip(years, values)]
     return _symmetric_color_limit(pd.Series(np.asarray(differences).reshape(-1)))
 
 
@@ -809,8 +778,8 @@ def _render_historical_climate_section(
     events = _load_enso_peak_events(str(panel_path), _file_mtime(panel_path))
     st.subheader("Historical Heat and Moisture Explorer")
     st.caption(
-        "Choose any calendar month and move across years. Event buttons jump directly to the five "
-        "ENSO peak snapshots used in the ENSO Peak Event Study."
+        "Choose any calendar month in the last five years. Event buttons jump directly to the ENSO peaks "
+        "in this period."
     )
 
     st.session_state.setdefault("historical_climate_month", 10)
@@ -821,9 +790,11 @@ def _render_historical_climate_section(
         st.session_state["historical_climate_year"] = default_year
 
     controls = control_panel("historical_climate")
-    event_columns = controls.columns(len(events)) if len(events) else []
+    first_year = _era5_year_bounds(str(era5_paths["Heat"]), _file_mtime(era5_paths["Heat"]))[0]
+    recent_events = events[events["target_month"].dt.year >= first_year]      # the maps start here
+    event_columns = controls.columns(len(recent_events)) if len(recent_events) else []
     selected_now = (st.session_state.get("historical_climate_year"), st.session_state.get("historical_climate_month"))
-    for column, event in zip(event_columns, events.itertuples(index=False), strict=True):
+    for column, event in zip(event_columns, recent_events.itertuples(index=False), strict=True):
         with column:
             st.button(
                 event.event_label,
@@ -858,7 +829,7 @@ def _render_historical_climate_section(
             key="historical_climate_relative",
             help=(
                 "Subtracts the grid-cell average for the same calendar month using only years "
-                "before the selected year."
+                "before the selected year, from 1990."
             ),
         )
     with control_columns[3]:

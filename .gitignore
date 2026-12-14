@@ -15,7 +15,7 @@ analysis/diagnose/output/**/*.md
 analysis/gvar_panel_streamlit_country_specific_COL_*.csv
 .idea/
 **/backups/
-# ERA5 grids: over 300 MB each, above GitHub's 100 MB limit (keep locally)
+# ERA5 source CSVs: over 300 MB each, above GitHub's 100 MB limit (keep locally; the dashboard reads the .npz)
 analysis/Dash_Input/temp_era5.csv
 analysis/Dash_Input/precipitation_era5.csv
 
