@@ -2709,6 +2709,20 @@ with tab_guide:
             "consistent with historical experience.",
             "What happened during past major ENSO events?",
         ),
+        (
+            "Tab 3: Teleconnection",
+            "This tab compares how countries respond to ENSO at three levels: across countries, across "
+            "ENSO events, and between climate responses and central banks' CPI forecast errors.",
+            [
+                "Map of temperature and dryness responses to El Niño",
+                "Temperature and CPI forecast errors by ENSO event",
+                "Country groups by climate response or by CPI forecast errors",
+                "Climate response compared with CPI forecast errors",
+            ],
+            "Climate responses are correlations with ENSO two quarters earlier. CPI forecast error is actual "
+            "minus forecast, so a positive value means the central bank underestimated CPI.",
+            "Do countries that respond alike to ENSO also see similar CPI forecast errors?",
+        ),
     ]
 
     st_subheader("Tab details")
