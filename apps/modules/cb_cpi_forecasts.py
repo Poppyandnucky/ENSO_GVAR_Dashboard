@@ -22,7 +22,7 @@ import streamlit as st
 
 from apps.modules.controls import analysis_scope, control_panel
 from apps.modules.cb_correction import render_cb_correction
-from apps.modules.plot_style import render_plotly_chart
+from apps.modules.plot_style import join_to_realized, render_plotly_chart
 
 
 DASHBOARD_ROOT = Path(__file__).resolve().parents[2]
@@ -198,6 +198,10 @@ def build_cb_forecast_figure(
             "CB_forecast", start, end)
         fig.add_trace(_line(previous, f"Previous forecast: {previous_report}", "#D97706", dash="dash",
                             size=6, label="CB forecast", extra=f"Report vintage: {previous_report}"))
+    known = pd.Series(panel["value"].fillna(cb_hist["value"]).to_numpy(), index=pd.DatetimeIndex(panel["date"]))
+    join_to_realized(fig, known, f"CB forecast: {selected_report}")
+    if previous_report is not None:
+        join_to_realized(fig, known, f"Previous forecast: {previous_report}")
     extra_values = []
     if kf_data is not None and not kf_data.empty:
         # h = 0 row = CPI of the report quarter (observed, or ragged-edge nowcast): the line starts there.

@@ -239,7 +239,6 @@ def reason_figure(data: dict, basis: str, chosen: str | None) -> go.Figure:
 
 
 def render_groups(data: dict) -> None:
-    tests = data["cluster_tests"]
     left, right = control_panel("tele_groups").columns([1, 1.9])
     with left:
         basis = BASES[st.segmented_control("Group countries by", list(BASES), default="Climate response", key="tele_basis") or "Climate response"]
@@ -264,13 +263,6 @@ def render_groups(data: dict) -> None:
                if basis == "climate" else
                "Forecast errors two quarters ahead. Above 0: the central bank underestimated CPI. Below 0: it overestimated CPI. Pink: 2014–16 El Niño and the "
                "two quarters after it. " + ("Grey: countries in other groups." if chosen else "Group averages."))
-    a, b = tests["with_2014_16"], tests["without_2014_16"]
-    if basis == "errors":
-        st.warning(f"**These groups depend on the 2014–16 El Niño.** Excluding it, errors in South America are as correlated with those in Southeast Asia "
-                   f"({b['south_america_vs_southeast_asia']:.2f}) as with each other ({b['within_south_america']:.2f}). Including it, the figures are "
-                   f"{a['south_america_vs_southeast_asia']:.2f} and {a['within_south_america']:.2f}.")
-    else:
-        st.warning(f"**The boundaries between climate groups are approximate.** The groups are not more separate than chance would produce (p = {tests['climate_p']:.2f}).")
 
 
 # ---------------------------------------------------------------- other charts
@@ -409,9 +401,8 @@ def render_teleconnection() -> None:
     st.caption(f"Above 0: the central bank underestimated CPI more than in neutral times. Below 0: it overestimated CPI. Pale bar: range when any one {phase} is left out. "
                "Hollow: temperature response not significant." + (" 2021Q1–2023Q1 is left out." if phase == "La Niña" else ""))
     rho, p = data["link_test"][PHASES[phase]]
-    st.warning(f"**No reliable link.** Across the seven countries, the rank correlation between temperature response and extra CPI error "
-               "(in units of each bank's usual error) is "
-               f"{_minus(rho)} (p = {p:.2f}), which could be chance.")
+    st.caption(f"Rank correlation between temperature response and extra CPI error (in units of each bank's usual error), "
+               f"seven countries: {_minus(rho)} (p = {p:.2f}).")
 
     with st.expander("Agreement among Central Banks"):
         phase = _phase("agreement")
@@ -421,7 +412,7 @@ def render_teleconnection() -> None:
                    "2021Q1–2023Q1 is the global inflation surge.")
         stat, calm = data["agreement_by_phase"][PHASES[phase]], data["agreement_by_phase"]["neutral"]
         st.markdown(f"Average size of the index: {stat['mean_strength']:.2f} in {phase} quarters and {calm['mean_strength']:.2f} in neutral "
-                    f"quarters (p = {data['agreement_vs_neutral'][PHASES[phase]]['p']:.2f}), so no clear difference. "
+                    f"quarters (p = {data['agreement_vs_neutral'][PHASES[phase]]['p']:.2f}). "
                     f"Only {calm['quarters']} neutral quarters are available.")
     error_order = data["matrices"]["error_correlation"]["countries"]
     with st.expander("CPI Forecast-Error Correlations Excluding the 2014–16 El Niño"):
