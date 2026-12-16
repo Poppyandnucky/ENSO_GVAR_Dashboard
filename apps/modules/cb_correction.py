@@ -46,6 +46,16 @@ def _model_text(path: pd.DataFrame, country: str, variable: str) -> str:
             "effect. " + TOLERANCE_TEXT)
 
 
+def _data_text(path: pd.DataFrame) -> str:
+    data_to = path["data_to"].iloc[0] if "data_to" in path else None
+    if pd.isna(data_to):
+        return "The model used only errors already known at that report."
+    text = f"This is the latest report, so the model used all CPI data available now, up to {data_to}."
+    if path["corrected"].isna().any():
+        text += " The corrected forecast starts after that quarter."
+    return text
+
+
 @st.cache_data(show_spinner=False)
 def _load(path: str, modified_ns: int) -> pd.DataFrame:
     del modified_ns
@@ -140,7 +150,7 @@ def render_cb_correction(country: str, variable: str, report: str, realized_data
         st.caption(
             f"Report {report}: {first['signal']} was {first['x']:+.2f} in {first['x_quarter']}, "
             f"a {'strong' if first['strong'] else 'weak'} signal (strong means above "
-            f"{first['strong_cut']:.2f} in size). The model used only errors already known at that report.")
+            f"{first['strong_cut']:.2f} in size). {_data_text(path)}")
         realized = realized_data.drop_duplicates("target_qtr").set_index("target_qtr")
         realized_label = "Realized (first release)" if variable == "GDP" else "Realized"
         realized = (realized["realized_CB"] if variable == "GDP"
