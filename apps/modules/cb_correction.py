@@ -1,8 +1,8 @@
 """Climate-corrected central-bank forecasts, shown below the forecast-vintage chart.
 
 Display only. Both CSVs are written by TRP_Core_Model/scripts/export_dashboard_correction.py,
-which holds the models (GDP: the two real-time corrections of the Dec 2026 slides; CPI: same framework,
-all countries, cpi_correction.py). Judgements on the models stay off the page: TRP_Core_Model/docs/correction_evaluation.md.
+which holds the models (GDP: signals of the Dec 2026 slides; CPI: all
+countries, cpi_correction.py). Judgements on the models stay off the page: TRP_Core_Model/docs/correction_evaluation.md.
 """
 
 from __future__ import annotations
@@ -31,18 +31,19 @@ MODEL_TEXT = {
         "mean). Only the climate effect is added."
     ),
 }
+TOLERANCE_TEXT = ("Before the fit, errors for 2020-2023 targets (COVID and global inflation) are scaled down "
+                  "to the average size of the errors in other years.")
 CPI_SIGNAL = {"Temperature": "temperature", "Dryness": "dryness"}
 
 
 def _model_text(path: pd.DataFrame, country: str, variable: str) -> str:
     if variable == "GDP":
-        return MODEL_TEXT[(country, variable)]
+        return f"{MODEL_TEXT[(country, variable)]} {TOLERANCE_TEXT}"
     signal, lag = path["signal"].iloc[0], int(path["lag"].iloc[0])
     when = "one quarter" if lag == 1 else f"{lag} quarters"
     return (f"Corrected forecast = central bank forecast + a + b × {CPI_SIGNAL.get(signal, signal)} {when} "
             "before the report. It has two parts: the central bank's average past error, and the climate "
-            "effect. The climate signal is the one with the lowest RMSE among 16 candidates "
-            "(ENSO, IOD, temperature, dryness; 1 to 4 quarters before the report).")
+            "effect. " + TOLERANCE_TEXT)
 
 
 @st.cache_data(show_spinner=False)
@@ -161,5 +162,6 @@ def render_cb_correction(country: str, variable: str, report: str, realized_data
         **{c: st.column_config.NumberColumn(format="%+.1f") for c in table.columns if "(%)" in c}})
     actual = ("first-release values" if variable == "GDP" else
               "CPI from central bank reports, or from the IMF where the reports have none")
-    st.caption(f"All reports, real time, against {actual}. Targets in 2020-2021 are not scored. "
+    scope = "Targets in 2020-2021 are not scored." if variable == "GDP" else "Targets in 2020-2023 are included."
+    st.caption(f"All reports, real time, against {actual}. {scope} "
                "Positive reduction = the corrected forecast was closer to the outcome.")
